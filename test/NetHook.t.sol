@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {Deployers} from "v4-core/test/utils/Deployers.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {Position} from "v4-core/src/libraries/Position.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+
+import {NetHook} from "../src/NetHook.sol";
+import {LvrMath} from "../src/libraries/LvrMath.sol";
+
+contract NetHookTest is Test, Deployers {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for *;
+
+    NetHook hook;
+    PoolId id;
+    uint32 constant W = 600;
+    int24 constant LO = -1000;
+    int24 constant HI = 1000;
+    int24 initTick;
+    uint32 t0;
+
+    // Reference model: piecewise-constant price path. seg i: tick segTick[i] in force from segStart[i].
+    uint256[] segStart;
+    int24[] segTick;
+
+    function setUp() public {
+        deployFreshManagerAndRouters();
+        deployMintAndApprove2Currencies();
+
+        uint160 flags = uint160(
+            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+        ) ^ (0x4444 << 144);
+        deployCodeTo("NetHook.sol:NetHook", abi.encode(manager, uint128(1)), address(flags));
+        hook = NetHook(address(flags));
+
+        vm.warp(1_700_000_123);
+        (key,) = initPool(currency0, currency1, IHooks(address(hook)), 500, SQRT_PRICE_1_1);
+        id = key.toId();
+        (, initTick,,) = manager.getSlot0(id);
+        t0 = uint32(block.timestamp);
+
+        // Deep background liquidity so swaps move the price a bounded amount.
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
+        );
+        // Curated range, registered with the meter.
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: LO, tickUpper: HI, liquidityDelta: 1e20, salt: 0}), hex"01"
+        );
+
+        segStart.push((t0 / W) * W);
+        segTick.push(initTick);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    function _step(uint32 dt, int256 amount) internal {
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + dt);
+        if (amount != 0) {
+            swap(key, amount > 0, -(amount > 0 ? amount : -amount), "");
+        } else {
+            // Zero-delta poke of the background position: touches the meter without moving the price.
+            modifyLiquidityRouter.modifyLiquidity(
+                key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 0, salt: 0}), ""
+            );
+        }
+        (, int24 tickAfter,,) = manager.getSlot0(id);
+        segStart.push(block.timestamp);
+        segTick.push(tickAfter);
+    }
+
+    function _windowMeanQ8(uint256 k) internal view returns (int40) {
+        uint256 a = k * W;
+        uint256 b = a + W;
+        int256 acc;
+        for (uint256 i; i < segStart.length; i++) {
+            uint256 s = segStart[i] > a ? segStart[i] : a;
+            uint256 e = i + 1 < segStart.length ? segStart[i + 1] : type(uint256).max;
+            if (e > b) e = b;
+            if (e > s) acc += int256(segTick[i]) * int256(e - s);
+        }
+        return int40(LvrMath.floorDiv(acc * 256, int256(uint256(W))));
+    }
+
+    /// @dev Expected global LVR, seconds, and the same attributed to [LO, HI), from first principles.
+    function _reference()
+        internal
+        view
+        returns (uint256 lvr, uint64 secs, uint256 lvrIn, uint64 secsIn, int40 lastMean)
+    {
+        uint256 k0 = t0 / W;
+        uint256 kLast = (block.timestamp) / W; // windows < kLast are closed (last touch is in kLast)
+        int40 prev = int40(initTick) * 256;
+        for (uint256 k = k0; k < kLast; k++) {
+            int40 m = _windowMeanQ8(k);
+            uint256 inc = LvrMath.windowIncrement(prev, m, LvrMath.sqrtAtMeanUp(prev), LvrMath.sqrtAtMeanUp(m));
+            int24 tp = LvrMath.floorTick(prev);
+            unchecked {
+                lvr += inc;
+            }
+            secs += W;
+            if (tp >= LO && tp < HI) {
+                unchecked {
+                    lvrIn += inc;
+                }
+                secsIn += W;
+            }
+            prev = m;
+        }
+        lastMean = prev;
+    }
+
+    function _assertMatchesReference() internal view {
+        (uint256 lvr, uint64 secs, uint256 lvrIn, uint64 secsIn, int40 lastMean) = _reference();
+        (uint256 g, uint64 gs) = hook.growth(id);
+        (,,,,, int40 meanQ8,) = hook.meter(id);
+        assertEq(meanQ8, lastMean, "mean");
+        assertEq(g, lvr, "lvrGlobal");
+        assertEq(gs, secs, "secondsGlobal");
+        (uint256 li, uint64 si) = hook.lvrGrowthInside(id, LO, HI);
+        assertEq(li, lvrIn, "lvrInside");
+        assertEq(si, secsIn, "secondsInside");
+    }
+
+    // ---------------------------------------------------------------- tests
+
+    function test_initialize_setsWindowAndMean() public view {
+        (,,, uint32 wid, int56 cum, int40 meanQ8, uint16 window) = hook.meter(id);
+        assertEq(window, W);
+        assertEq(wid, t0 / W);
+        assertEq(meanQ8, int40(initTick) * 256);
+        assertEq(cum, int56(initTick) * int56(uint56(t0 - wid * W)));
+    }
+
+    function test_unsupportedFeeTier_reverts() public {
+        vm.expectRevert();
+        initPool(currency0, currency1, IHooks(address(hook)), 10000, SQRT_PRICE_1_1);
+    }
+
+    function test_firstTouchGuard_onePerBlock() public {
+        _step(7, 1e18);
+        (uint40 lb, uint32 lts, int24 lt,, int56 cum,,) = hook.meter(id);
+        swap(key, false, -1e19, ""); // second swap in the same block moves price
+        (uint40 lb2, uint32 lts2, int24 lt2,, int56 cum2,,) = hook.meter(id);
+        assertEq(lb, lb2);
+        assertEq(lts, lts2);
+        assertEq(lt, lt2, "block-start tick not overwritten");
+        assertEq(cum, cum2);
+    }
+
+    function test_windowClose_and_multiWindowGap() public {
+        _step(30, 5e19);
+        _step(W, -8e19); // crosses a window
+        _step(5 * W + 17, 3e19); // gap of several untouched windows
+        _step(1, 0); // touch with no swap (zero-delta poke)
+        _assertMatchesReference();
+    }
+
+    function test_meanCrossesRegisteredTick_insideStops() public {
+        // Push far above HI and hold for whole windows: inside LVR must stop accruing.
+        _step(5, -1e21); // oneForZero: price up
+        (, int24 t,,) = manager.getSlot0(id);
+        assertGt(t, HI);
+        _step(3 * W, 0);
+        _step(W, 1e21); // come back
+        _step(2 * W, 0);
+        _assertMatchesReference();
+    }
+
+    /// @notice Spec §4 item 2: differential test against a first-principles per-second integration.
+    function testFuzz_meter_matchesReference(uint256 seed) public {
+        uint256 n = bound(seed % 1000, 5, 25);
+        for (uint256 i; i < n; i++) {
+            seed = uint256(keccak256(abi.encode(seed, i)));
+            uint32 dt = uint32(seed % 1500); // 0..25 min, includes same-second blocks
+            int256 amt = int256((seed >> 32) % 2e20) - 1e20;
+            if ((seed >> 128) % 5 == 0) amt = 0;
+            _step(dt, amt);
+        }
+        _assertMatchesReference();
+    }
+
+    function test_registration_refcount_and_deregister() public {
+        bytes32 pk = Position.calculatePositionKey(address(modifyLiquidityRouter), LO, HI, 0);
+        assertTrue(hook.registered(id, pk));
+        (,, uint32 refs) = hook.ticks(id, LO);
+        assertEq(refs, 1);
+
+        // A second registered position sharing LO.
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: LO, tickUpper: 3000, liquidityDelta: 1e19, salt: bytes32(uint256(1))}), hex"01"
+        );
+        (,, refs) = hook.ticks(id, LO);
+        assertEq(refs, 2);
+
+        // Too narrow: not registered.
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: -50, tickUpper: 50, liquidityDelta: 1e19, salt: bytes32(uint256(2))}), hex"01"
+        );
+        (,, uint32 r50) = hook.ticks(id, -50);
+        assertEq(r50, 0);
+
+        // Full removal deregisters.
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: LO, tickUpper: HI, liquidityDelta: -1e20, salt: 0}), ""
+        );
+        assertFalse(hook.registered(id, pk));
+        (,, refs) = hook.ticks(id, LO);
+        assertEq(refs, 1);
+        vm.expectRevert(abi.encodeWithSelector(NetHook.NotRegistered.selector, HI));
+        hook.lvrGrowthInside(id, LO, HI);
+    }
+
+    function _swapGas(bool zfo) internal returns (uint256 used) {
+        uint256 g0 = gasleft();
+        swap(key, zfo, -1e18, "");
+        used = g0 - gasleft();
+    }
+
+    /// @dev Run with `forge test --mt test_gas_firstTouch --isolate -vvvv` and read the NetHook::beforeSwap
+    ///      frames: isolated mode gives each swap its own transaction, so storage is cold as on chain.
+    function test_gas_firstTouch() public {
+        _step(1, 1e18);
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 1);
+        uint256 first = _swapGas(true); // first touch, same window
+        uint256 second = _swapGas(true); // same block: guard returns early
+        vm.roll(block.number + 1);
+        vm.warp(((block.timestamp / W) + 1) * W + 3);
+        uint256 closing = _swapGas(true); // first touch that closes a window (first close: 0 -> nonzero writes)
+        vm.roll(block.number + 1);
+        vm.warp(((block.timestamp / W) + 1) * W + 3);
+        _swapGas(true); // steady-state window close (storage already nonzero)
+        emit log_named_uint("swap, first touch in block", first);
+        emit log_named_uint("swap, later in same block", second);
+        emit log_named_uint("swap, first touch closing a window", closing);
+        emit log_named_int("first-touch overhead vs guarded", int256(first) - int256(second));
+        emit log_named_int("window-close overhead vs guarded", int256(closing) - int256(second));
+    }
+}
