@@ -10,6 +10,7 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "v4-core/src/libraries/FullMath.sol";
+import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
@@ -18,6 +19,7 @@ import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {LiquidityAmounts} from "v4-periphery/src/libraries/LiquidityAmounts.sol";
 
 import {NetHook} from "./NetHook.sol";
+import {LvrMath} from "./libraries/LvrMath.sol";
 import {NetMath} from "./libraries/NetMath.sol";
 
 /// @title NetVault (phase 3: per-LP accounts)
@@ -25,7 +27,9 @@ import {NetMath} from "./libraries/NetMath.sol";
 ///         has its own benchmark, HODL cap and high-water mark (spec §2.5: "per LP account, never per
 ///         position"), so a curator cannot harvest a fee on one range while losing on the next.
 /// @dev The vault's position is registered with the hook meter-only (hookData `0x01`): the hook keeps
-///      no account and takes no exit fee for it; the vault does the accounting with the hook's views.
+///      no account and takes no exit fee for it. The vault books the curator side through per-share
+///      indices (fees, realised LVR, L·seconds inside, rebalance cost) updated at every vault action, and
+///      the benchmark side per LP with the hook's Φ_G, exactly as the hook does for a single position.
 contract NetVault is ERC20, IUnlockCallback {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for IPoolManager;
@@ -41,12 +45,13 @@ contract NetVault is ERC20, IUnlockCallback {
     error Slippage();
     error InsufficientShares();
 
-    event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares);
+    event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
 
     uint8 internal constant DEPOSIT = 0;
     uint8 internal constant WITHDRAW = 1;
     bytes internal constant REGISTER = hex"01"; // meter-only registration
+    uint256 internal constant Q64 = 1 << 64;
 
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
@@ -62,6 +67,41 @@ contract NetVault is ERC20, IUnlockCallback {
     int24 public tickUpper;
     uint256 public idle0; // tokens held by the vault outside the position (collected fees, leftovers)
     uint256 public idle1;
+
+    /// @dev Curator-side growth per share. All but lsec are token1 X128 and wrap like feeGrowth.
+    struct Idx {
+        uint256 fee; // fees collected, valued at P̂ when collected, rounded down
+        uint256 lvr; // realised LVR on the vault's range, rounded up
+        uint256 lsec; // L·seconds inside the range, X64 (short-hold rule), rounded up
+        uint256 cost; // rebalance swap cost at P̂, rounded up
+    }
+
+    Idx public idx;
+    uint256 public lvrInsideSnapX128; // hook lvrGrowthInside of the current range at the last sync
+    uint64 public secondsInsideSnap;
+
+    /// @dev Per-LP account (spec §2.2 Account), crystallised at every change of the LP's shares.
+    struct Lp {
+        uint32 entryTs; // first deposit; 0 = no account
+        uint128 lF; // benchmark full-range liquidity ℓ_f
+        uint256 snapFee; // idx at the last checkpoint
+        uint256 snapLvr;
+        uint256 snapLsec;
+        uint256 snapCost;
+        uint256 phiFeeSnapX128; // Φ_G + Λ_G at the last checkpoint
+        uint256 lvrGlobalSnapX128; // Λ_G at the last checkpoint
+        uint256 accFeeC;
+        uint256 accLvrC;
+        uint256 accLsecC; // L·seconds, not X64
+        uint256 accCostC;
+        uint256 accFeeF;
+        uint256 accLvrF;
+        uint256 hwmCarry;
+        uint256 x0Dep;
+        uint256 y0Dep;
+    }
+
+    mapping(address => Lp) internal lps;
 
     constructor(
         IPoolManager _poolManager,
@@ -128,7 +168,7 @@ contract NetVault is ERC20, IUnlockCallback {
         return abi.encode(o0, o1);
     }
 
-    // ================================================================== internals
+    // ================================================================== pool plumbing
 
     function _key() internal view returns (PoolKey memory) {
         return PoolKey(c0, c1, fee, tickSpacing, IHooks(address(hook)));
@@ -148,13 +188,6 @@ contract NetVault is ERC20, IUnlockCallback {
             ModifyLiquidityParams({tickLower: tickLower, tickUpper: tickUpper, liquidityDelta: delta, salt: 0}),
             REGISTER
         );
-    }
-
-    /// @dev Touch the meter and collect the position's fees into idle (zero-delta poke).
-    function _sync() internal {
-        if (liquidity() == 0) return;
-        (BalanceDelta d,) = _modify(0);
-        _takeToIdle(d);
     }
 
     function _takeToIdle(BalanceDelta d) internal {
@@ -178,20 +211,206 @@ contract NetVault is ERC20, IUnlockCallback {
         poolManager.settle();
     }
 
+    function _sHat() internal view returns (uint160 s) {
+        (s,) = hook.closeState(id);
+    }
+
     /// @dev Token1 value of the whole vault at √P̂.
     function _vaultValue(uint160 s) internal view returns (uint256) {
         return NetMath.positionValue(liquidity(), tickLower, tickUpper, s) + NetMath.value0(idle0, s, false) + idle1;
     }
 
-    function _sHat() internal view returns (uint160 s) {
-        (s,) = hook.closeState(id);
+    // ================================================================== indices
+
+    /// @dev Add one sync's curator-side growth to `x`: `feeValue` collected (token1 at P̂) and the range's
+    ///      inside values moving from the stored snapshots to (lvrIn, secIn), at liquidity `l`.
+    function _accrue(Idx memory x, uint256 feeValue, uint256 lvrIn, uint64 secIn, uint128 l, uint256 supply)
+        internal
+        view
+    {
+        if (supply == 0) return;
+        unchecked {
+            x.fee += FullMath.mulDiv(feeValue, FixedPoint128.Q128, supply);
+            uint256 lvr = FullMath.mulDivRoundingUp(l, lvrIn - lvrInsideSnapX128, FixedPoint128.Q128);
+            x.lvr += FullMath.mulDivRoundingUp(lvr, FixedPoint128.Q128, supply);
+            uint256 ls = uint256(l) * uint64(secIn - secondsInsideSnap);
+            x.lsec += FullMath.mulDivRoundingUp(ls, Q64, supply);
+        }
     }
+
+    /// @dev Touch the meter, collect the position's fees into idle (zero-delta poke) and book the
+    ///      curator-side growth since the last sync into the indices.
+    function _sync() internal {
+        uint128 l = liquidity();
+        if (l == 0) return;
+        (BalanceDelta d,) = _modify(0);
+        _takeToIdle(d);
+        uint256 fv = NetMath.value0(uint256(int256(d.amount0())), _sHat(), false) + uint256(int256(d.amount1()));
+        (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id, tickLower, tickUpper);
+        Idx memory x = idx;
+        _accrue(x, fv, lvrIn, secIn, l, totalSupply);
+        idx = x;
+        lvrInsideSnapX128 = lvrIn;
+        secondsInsideSnap = secIn;
+    }
+
+    function _snapRange() internal {
+        (lvrInsideSnapX128, secondsInsideSnap) = hook.lvrGrowthInside(id, tickLower, tickUpper);
+    }
+
+    /// @dev The indices as a sync now would leave them (fees from v4's feeGrowthInside).
+    function _idxNow() internal view returns (Idx memory x) {
+        x = idx;
+        uint128 l = liquidity();
+        if (l == 0) return x;
+        (, uint256 f0Last, uint256 f1Last) = poolManager.getPositionInfo(id, positionKey());
+        (uint256 f0, uint256 f1) = poolManager.getFeeGrowthInside(id, tickLower, tickUpper);
+        uint256 fv;
+        unchecked {
+            fv = NetMath.value0(FullMath.mulDiv(f0 - f0Last, l, FixedPoint128.Q128), _sHat(), false)
+                + FullMath.mulDiv(f1 - f1Last, l, FixedPoint128.Q128);
+        }
+        (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id, tickLower, tickUpper);
+        _accrue(x, fv, lvrIn, secIn, l, totalSupply);
+    }
+
+    // ================================================================== LP accounts (spec §2.5)
+
+    /// @dev Benchmark index values now: Φ_G + Λ_G (fee part) and Λ_G.
+    struct Bench {
+        uint256 phiFee;
+        uint256 lvrGlobal;
+    }
+
+    function _bench() internal view returns (Bench memory b) {
+        (b.lvrGlobal,) = hook.growth(id);
+        unchecked {
+            b.phiFee = hook.phiGNow(id) + b.lvrGlobal;
+        }
+    }
+
+    /// @dev Crystallise the LP's accruals at `sh` shares and move its snapshots to (x, b).
+    function _checkpoint(Lp memory p, Idx memory x, Bench memory b, uint256 sh) internal pure {
+        unchecked {
+            p.accFeeC += FullMath.mulDiv(sh, x.fee - p.snapFee, FixedPoint128.Q128);
+            p.accLvrC += FullMath.mulDivRoundingUp(sh, x.lvr - p.snapLvr, FixedPoint128.Q128);
+            p.accLsecC += FullMath.mulDivRoundingUp(sh, x.lsec - p.snapLsec, Q64);
+            p.accCostC += FullMath.mulDivRoundingUp(sh, x.cost - p.snapCost, FixedPoint128.Q128);
+            p.accFeeF += FullMath.mulDivRoundingUp(p.lF, b.phiFee - p.phiFeeSnapX128, FixedPoint128.Q128);
+            p.accLvrF += FullMath.mulDivRoundingUp(p.lF, b.lvrGlobal - p.lvrGlobalSnapX128, FixedPoint128.Q128);
+        }
+        p.snapFee = x.fee;
+        p.snapLvr = x.lvr;
+        p.snapLsec = x.lsec;
+        p.snapCost = x.cost;
+        p.phiFeeSnapX128 = b.phiFee;
+        p.lvrGlobalSnapX128 = b.lvrGlobal;
+    }
+
+    /// @dev Exit-time meter state.
+    struct Exit {
+        uint256 W;
+        uint256 tau; // seconds since the current window started
+        uint256 hold; // seconds since entry
+        bool inRange; // vault holds liquidity and lo ≤ mean tick < hi
+        int24 lastTick;
+        int40 lastMeanQ8;
+        uint96 rate;
+        uint160 s;
+    }
+
+    function _exitState(Lp memory p) internal view returns (Exit memory e) {
+        NetHook.Meter memory m = hook.getMeter(id);
+        (e.s, e.rate) = hook.closeState(id);
+        e.W = m.window;
+        e.tau = m.lastTs - uint256(m.windowId) * e.W;
+        e.hold = m.lastTs - uint256(p.entryTs);
+        e.lastTick = m.lastTick;
+        e.lastMeanQ8 = m.lastMeanQ8;
+        int24 cur = LvrMath.floorTick(m.lastMeanQ8);
+        e.inRange = liquidity() > 0 && tickLower <= cur && cur < tickUpper;
+    }
+
+    struct Totals {
+        uint256 feeC;
+        uint256 lvrC; // realised + stub, or expected (short hold)
+        uint256 costC;
+        uint256 feeF;
+        uint256 lvrF;
+    }
+
+    /// @notice Totals since entry (token1) as booked if the LP (already checkpointed) exited `sh` of its
+    ///         shares now, at the meter's last touch. Same rules as NetHook._totals, per LP:
+    ///         the LP's part of the range is lEff = L·sh/supply.
+    function _totals(Lp memory p, uint256 sh) internal view returns (Totals memory t) {
+        Exit memory e = _exitState(p);
+        uint256 lEff = totalSupply == 0 ? 0 : FullMath.mulDiv(liquidity(), sh, totalSupply);
+        t.feeC = p.accFeeC;
+        t.costC = p.accCostC;
+        t.feeF = p.accFeeF;
+        if (e.hold < hook.minHold(e.W)) {
+            uint256 ls = p.accLsecC;
+            if (e.inRange) ls += lEff * (e.tau + e.W / 2);
+            if (ls > lEff * e.hold) ls = lEff * e.hold;
+            t.lvrC = FullMath.mulDivRoundingUp(ls, NetMath.expectedPerL(e.rate, 1, e.s), FixedPoint128.Q128);
+            t.lvrF = FullMath.mulDivRoundingUp(p.lF, NetMath.expectedPerL(e.rate, e.hold, e.s), FixedPoint128.Q128);
+        } else {
+            uint256 stub = NetMath.stubPerL(e.lastTick, e.lastMeanQ8, e.tau, e.W, e.rate, e.s);
+            t.lvrC = p.accLvrC + (e.inRange ? FullMath.mulDivRoundingUp(lEff, stub, FixedPoint128.Q128) : 0);
+            t.lvrF = p.accLvrF + FullMath.mulDivRoundingUp(p.lF, stub, FixedPoint128.Q128);
+        }
+    }
+
+    function getLp(address lp) external view returns (Lp memory) {
+        return lps[lp];
+    }
+
+    /// @notice Curator-side and benchmark totals for `lp` if it exited now (see `_totals`).
+    function pendingTotals(address lp) public view returns (Totals memory t) {
+        Lp memory p = lps[lp];
+        if (p.entryTs == 0) return t;
+        uint256 sh = balanceOf[lp];
+        _checkpoint(p, _idxNow(), _bench(), sh);
+        t = _totals(p, sh);
+    }
+
+    /// @notice net_c = fees − LVR − rebalance cost, net_f = benchmark fees − LVR (token1).
+    function pendingNet(address lp) external view returns (int256 netC, int256 netF) {
+        Totals memory t = pendingTotals(lp);
+        netC = int256(t.feeC) - int256(t.lvrC) - int256(t.costC);
+        netF = int256(t.feeF) - int256(t.lvrF);
+    }
+
+    // ================================================================== deposit / withdraw
 
     function _deposit(address lp, uint256 a0Max, uint256 a1Max, uint256 minShares) internal returns (uint256 shares) {
         uint160 s = _sHat();
         uint256 vBefore = _vaultValue(s);
-        uint256 supply = totalSupply;
+        (uint256 x0, uint256 y0) = _addLiquidity(lp, a0Max, a1Max);
+        uint256 v = NetMath.value0(x0, s, false) + y0;
+        shares = totalSupply == 0 ? v : FullMath.mulDiv(v, totalSupply, vBefore);
+        if (shares == 0) revert ZeroShares();
+        if (shares < minShares) revert Slippage();
+        _mint(lp, shares);
+        _book(lp, x0, y0, s, shares);
+    }
 
+    /// @dev Deposit side of the account: checkpoint at the old shares, add principal, grow ℓ_f by V/(2√P̂).
+    function _book(address lp, uint256 x0, uint256 y0, uint160 s, uint256 shares) internal {
+        Lp memory p = lps[lp];
+        if (p.entryTs == 0) p.entryTs = uint32(block.timestamp);
+        _checkpoint(p, idx, _bench(), balanceOf[lp] - shares); // at the old shares
+        p.x0Dep += x0;
+        p.y0Dep += y0;
+        uint128 dl = NetMath.fullRangeLiquidity(NetMath.value0(x0, s, true) + y0, s);
+        p.lF += dl;
+        lps[lp] = p;
+        emit Deposited(lp, x0, y0, shares, p.lF);
+    }
+
+    /// @dev Add the most liquidity the amounts allow at the live price, paid by `from`; return the principal.
+    function _addLiquidity(address from, uint256 a0Max, uint256 a1Max) internal returns (uint256 x0, uint256 y0) {
+        bool wasLive = liquidity() > 0;
         (uint160 sqrtP,,,) = poolManager.getSlot0(id);
         uint128 l = LiquidityAmounts.getLiquidityForAmounts(
             sqrtP, TickMath.getSqrtPriceAtTick(tickLower), TickMath.getSqrtPriceAtTick(tickUpper), a0Max, a1Max
@@ -199,41 +418,62 @@ contract NetVault is ERC20, IUnlockCallback {
         if (l == 0) revert ZeroLiquidity();
         (BalanceDelta d, BalanceDelta f) = _modify(int256(uint256(l)));
         if (!hook.registered(id, positionKey())) revert NotRegistered();
+        if (!wasLive) _snapRange();
         // Principal paid in = −(callerDelta − fees). Fees are 0 here (just poked); any are kept as idle.
-        uint256 x0 = uint256(-int256(d.amount0() - f.amount0()));
-        uint256 y0 = uint256(-int256(d.amount1() - f.amount1()));
-        _pay(c0, lp, x0);
-        _pay(c1, lp, y0);
+        x0 = uint256(-int256(d.amount0() - f.amount0()));
+        y0 = uint256(-int256(d.amount1() - f.amount1()));
+        _pay(c0, from, x0);
+        _pay(c1, from, y0);
         _takeToIdle(f);
-
-        uint256 v = NetMath.value0(x0, s, false) + y0;
-        shares = supply == 0 ? v : FullMath.mulDiv(v, supply, vBefore);
-        if (shares == 0) revert ZeroShares();
-        if (shares < minShares) revert Slippage();
-        _mint(lp, shares);
-        emit Deposited(lp, x0, y0, shares);
     }
 
     function _withdraw(address lp, uint256 shares, address to) internal returns (uint256 out0, uint256 out1) {
-        if (shares == 0 || shares > balanceOf[lp]) revert InsufficientShares();
-        uint256 supply = totalSupply;
-        uint128 lRem = uint128(FullMath.mulDiv(liquidity(), shares, supply));
-        uint256 i0 = FullMath.mulDiv(idle0, shares, supply);
-        uint256 i1 = FullMath.mulDiv(idle1, shares, supply);
-        if (lRem > 0) {
-            (BalanceDelta d,) = _modify(-int256(uint256(lRem)));
-            _takeToIdle(d);
-            i0 += uint256(int256(d.amount0()));
-            i1 += uint256(int256(d.amount1()));
-        }
-        idle0 -= i0;
-        idle1 -= i1;
-        out0 = i0;
-        out1 = i1;
+        uint256 shBefore = balanceOf[lp];
+        if (shares == 0 || shares > shBefore) revert InsufficientShares();
+        Lp memory p = lps[lp];
+        _checkpoint(p, idx, _bench(), shBefore);
+
+        (out0, out1) = _redeem(shares);
         _burn(lp, shares);
+        if (shares == shBefore) {
+            delete lps[lp];
+        } else {
+            _scale(p, shBefore - shares, shBefore);
+            lps[lp] = p;
+        }
         if (out0 > 0) ERC20(Currency.unwrap(c0)).safeTransfer(to, out0);
         if (out1 > 0) ERC20(Currency.unwrap(c1)).safeTransfer(to, out1);
         emit Withdrawn(lp, shares, out0, out1);
+    }
+
+    /// @dev Pull `shares`/supply of the position and of idle into the vault; return the amounts.
+    function _redeem(uint256 shares) internal returns (uint256 out0, uint256 out1) {
+        uint256 supply = totalSupply;
+        uint128 lRem = uint128(FullMath.mulDiv(liquidity(), shares, supply));
+        out0 = FullMath.mulDiv(idle0, shares, supply);
+        out1 = FullMath.mulDiv(idle1, shares, supply);
+        if (lRem > 0) {
+            (BalanceDelta d,) = _modify(-int256(uint256(lRem)));
+            _takeToIdle(d);
+            out0 += uint256(int256(d.amount0()));
+            out1 += uint256(int256(d.amount1()));
+        }
+        idle0 -= out0;
+        idle1 -= out1;
+    }
+
+    /// @dev Keep fraction `keep`/`all` of every crystallised amount (LP-favouring rounding, as the hook).
+    function _scale(Lp memory p, uint256 keep, uint256 all) internal pure {
+        p.accFeeC = FullMath.mulDiv(p.accFeeC, keep, all);
+        p.accLvrC = FullMath.mulDivRoundingUp(p.accLvrC, keep, all);
+        p.accLsecC = FullMath.mulDivRoundingUp(p.accLsecC, keep, all);
+        p.accCostC = FullMath.mulDivRoundingUp(p.accCostC, keep, all);
+        p.accFeeF = FullMath.mulDivRoundingUp(p.accFeeF, keep, all);
+        p.accLvrF = FullMath.mulDivRoundingUp(p.accLvrF, keep, all);
+        p.hwmCarry = FullMath.mulDivRoundingUp(p.hwmCarry, keep, all);
+        p.x0Dep = FullMath.mulDivRoundingUp(p.x0Dep, keep, all);
+        p.y0Dep = FullMath.mulDivRoundingUp(p.y0Dep, keep, all);
+        p.lF = uint128(FullMath.mulDivRoundingUp(p.lF, keep, all));
     }
 
     function totalValue() external view returns (uint256) {

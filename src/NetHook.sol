@@ -527,13 +527,17 @@ contract NetHook is IHooks {
     }
 
     /// @dev Φ_G including fees not yet accrued, valued at the current P̂ (what `_accrueFees` would add).
-    function _phiGView(PoolId id) internal view returns (uint256 phiG) {
+    function phiGNow(PoolId id) public view returns (uint256 phiG) {
         Bench memory b = bench[id];
         (uint256 fg0, uint256 fg1) = poolManager.getFeeGrowthGlobals(id);
         unchecked {
             phiG = b.phiGX128
                 + NetMath.phiFeeIncrement(fg0 - b.fg0LastX128, fg1 - b.fg1LastX128, closeState[id].lastMeanSqrtPX96);
         }
+    }
+
+    function getMeter(PoolId id) external view returns (Meter memory) {
+        return meter[id];
     }
 
     function getAccount(PoolId id, bytes32 pk) external view returns (Account memory) {
@@ -562,7 +566,7 @@ contract NetHook is IHooks {
     }
 
     function _totalsNow(PoolId id, Account storage a, uint128 l) internal view returns (Seg memory) {
-        return _totals(id, a, l, _now(id, a.tickLower, a.tickUpper, _phiGView(id)));
+        return _totals(id, a, l, _now(id, a.tickLower, a.tickUpper, phiGNow(id)));
     }
 
     /// @dev Growth values as of the account's last checkpoint (so its open segment is empty), with the
