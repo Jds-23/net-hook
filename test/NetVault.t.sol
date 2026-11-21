@@ -236,4 +236,161 @@ contract NetVaultTest is Test, Deployers {
         // part of L by (BOB's fraction ≈ 1e-10) × (P̂ vs live gap): far below 1e-9 of the flows.
         _assertTwin(pkH, 1e9);
     }
+
+    // ---------------------------------------------------------------- 3a-3: exit fee
+
+    function _value(uint256 a0, uint256 a1) internal view returns (uint256) {
+        (uint160 s,) = hook.closeState(id);
+        return NetMath.value0(a0, s, false) + a1;
+    }
+
+    /// @dev Withdraw and return (LP received, curator received), token1 at P̂.
+    function _exit(address who, uint256 shares) internal returns (uint256 lpValue, uint256 feeValue) {
+        (uint256 c0, uint256 c1) = _bal(CURATOR);
+        (uint256 o0, uint256 o1) = _withdraw(who, shares);
+        (uint256 c0b, uint256 c1b) = _bal(CURATOR);
+        lpValue = _value(o0, o1);
+        feeValue = _value(c0b - c0, c1b - c1);
+    }
+
+    function test_exit_sameBlock_paysZero() public {
+        _noise(5, 30); // some rate
+        _step(W, 0);
+        vm.roll(block.number + 1);
+        uint256 sh = _deposit(ALICE, 1e20, 1e20);
+        (uint256 lp, uint256 f) = _exit(ALICE, sh);
+        assertEq(f, 0);
+        assertGt(lp, 0);
+        assertEq(vault.getLp(ALICE).entryTs, 0, "account closed");
+    }
+
+    function test_exit_neverInRange_paysZero() public {
+        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000);
+        vm.startPrank(ALICE);
+        MockERC20(Currency.unwrap(currency0)).approve(address(v2), type(uint256).max);
+        MockERC20(Currency.unwrap(currency1)).approve(address(v2), type(uint256).max);
+        uint256 sh = v2.deposit(1e20, 0, 0);
+        vm.stopPrank();
+        _step(3600, 0);
+        _noise(20, 30);
+        _step(W, 0);
+        _step(1, 0);
+        (uint256 c0, uint256 c1) = _bal(CURATOR);
+        vm.prank(ALICE);
+        v2.withdraw(sh, ALICE);
+        (uint256 c0b, uint256 c1b) = _bal(CURATOR);
+        assertEq(c0b, c0);
+        assertEq(c1b, c1);
+    }
+
+    /// @dev Noise flow: the vault charges what the hook charges a twin position, within bounds.
+    function test_exit_win_matchesHookTwin() public {
+        bytes32 pkH = _twin(1e20);
+        _step(3600, 0);
+        _noise(40, 60);
+        _step(W, 0);
+        _step(1, 0);
+        uint256 sh = vault.balanceOf(ALICE);
+        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, sh);
+        assertGt(excess, 0, "beats benchmark");
+        assertGt(h, 0, "beats HODL");
+        assertGt(want, 0);
+        (, uint256 fee) = _exit(ALICE, sh);
+        assertLe(fee, want, "never above the rule");
+        assertApproxEqAbs(fee, want, 3, "split loses only rounding");
+        assertLe(fee * 10_000, 2000 * uint256(h), "fee <= PERF * H");
+
+        // Hook twin: same liquidity, range, flow; fee paid as ERC6909 claims.
+        uint256 hc0 = manager.balanceOf(CURATOR, currency0.toId());
+        uint256 hc1 = manager.balanceOf(CURATOR, currency1.toId());
+        uint128 lH = manager.getPositionLiquidity(id, pkH);
+        modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: -int256(uint256(lH)), salt: SALT_H}),
+            ""
+        );
+        uint256 hookFee = _value(
+            manager.balanceOf(CURATOR, currency0.toId()) - hc0, manager.balanceOf(CURATOR, currency1.toId()) - hc1
+        );
+        assertApproxEqAbs(fee, hookFee, 8, "vault fee == hook fee");
+    }
+
+    function test_exit_loss_paysZero() public {
+        uint256 sh = _deposit(ALICE, 1e20, 1e20);
+        _step(3600, 0);
+        _step(5, -6e20); // big move up, held
+        _step(3 * W, 0);
+        _step(1, 0);
+        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, sh);
+        assertEq(want, 0);
+        assertTrue(excess <= 0 || h <= 0);
+        (, uint256 fee) = _exit(ALICE, sh);
+        assertEq(fee, 0);
+    }
+
+    function test_exit_partialEqualsFull() public {
+        uint256 sh = _deposit(ALICE, 1e20, 1e20);
+        _step(3600, 0);
+        _noise(30, 60);
+        _step(W, 0);
+        _step(1, 0);
+        uint256 snap = vm.snapshotState();
+        (, uint256 full) = _exit(ALICE, sh);
+        vm.revertToState(snap);
+        (, uint256 half1) = _exit(ALICE, sh / 2);
+        assertGt(vault.getLp(ALICE).entryTs, 0, "account kept");
+        (, uint256 half2) = _exit(ALICE, vault.balanceOf(ALICE));
+        assertGt(full, 0);
+        assertApproxEqRel(half1 + half2, full, 1e12, "partial == full");
+    }
+
+    /// @dev Per-LP H: a late entrant who only saw a loss pays nothing, while the early LP, who also
+    ///      earned the earlier fees, is charged on its own account.
+    function test_exit_lateEntrant_ownH() public {
+        uint256 sa = _deposit(ALICE, 1e20, 1e20);
+        _step(3600, 0);
+        _noise(100, 60); // ALICE alone earns fees
+        _step(W, 0);
+        _step(1, 0);
+        uint256 sb = _deposit(BOB, 1e20, 1e20);
+        _step(3600, 0);
+        _step(5, -8e19); // a move both hold through
+        _step(2 * W, 0);
+        _step(1, 0);
+        (uint256 wantA,, int256 hA) = vault.previewExitFee(ALICE, sa);
+        (uint256 wantB,, int256 hB) = vault.previewExitFee(BOB, sb);
+        assertGt(hA, hB, "ALICE's H includes her earlier fees");
+        assertLe(hB, 0, "BOB lost vs HODL");
+        assertEq(wantB, 0);
+        (, uint256 feeB) = _exit(BOB, sb);
+        assertEq(feeB, 0, "late entrant pays nothing");
+        (, uint256 feeA) = _exit(ALICE, sa);
+        assertLe(feeA, wantA);
+        if (hA > 0) assertLe(feeA * 10_000, 2000 * uint256(hA));
+    }
+
+    /// @dev Random flow, two LPs, random exit fraction: the vault charges exactly the previewed rule,
+    ///      never more than PERF·φ·max(H, 0), never more than withdrawn.
+    function testFuzz_exit_rule(uint256 seed, uint256 frac) public {
+        _deposit(ALICE, 1e20, 1e20);
+        uint256 n = bound(seed % 1000, 3, 15);
+        for (uint256 i; i < n; i++) {
+            seed = uint256(keccak256(abi.encode(seed, i)));
+            int256 amt = int256((seed >> 32) % 2e20) - 1e20;
+            _step(uint32(seed % 1500), amt);
+            if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
+            if (i == n / 2) _deposit(BOB, 5e19, 5e19);
+        }
+        _step(1, 0);
+        address who = seed % 2 == 0 ? ALICE : BOB;
+        uint256 sh = vault.balanceOf(who);
+        uint256 shares = bound(frac, 1, sh);
+        (uint256 want,, int256 h) = vault.previewExitFee(who, shares);
+        (uint256 lp, uint256 fee) = _exit(who, shares);
+        assertLe(fee, want);
+        if (want > 0) assertApproxEqAbs(fee, want, 3);
+        if (h <= 0) assertEq(fee, 0);
+        else assertLe(fee * 10_000 * sh, 2000 * uint256(h) * shares + sh * 10_000);
+        if (shares > 1e9) assertGt(lp, 0);
+    }
 }
