@@ -118,4 +118,15 @@ library NetMath {
         uint256 m = uint256(e) < uint256(h) ? uint256(e) : uint256(h);
         fee = FullMath.mulDiv(FullMath.mulDiv(m, lRem, lBefore), perfBps, 10_000);
     }
+
+    /// @notice Split a token1-valued fee pro rata over withdrawn amounts (w0, w1), rounded down and capped
+    ///         at them.
+    function splitFee(uint256 fee, uint256 w0, uint256 w1, uint160 sX96) internal pure returns (uint256 t0, uint256 t1) {
+        if (fee == 0) return (0, 0);
+        uint256 v = value0(w0, sX96, true) + w1; // rounded up: the split never exceeds `fee`
+        if (v == 0) return (0, 0);
+        if (fee > v) fee = v;
+        t0 = FullMath.mulDiv(w0, fee, v);
+        t1 = FullMath.mulDiv(w1, fee, v);
+    }
 }

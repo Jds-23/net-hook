@@ -47,11 +47,13 @@ contract NetVault is ERC20, IUnlockCallback {
 
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
+    event ExitFee(address indexed lp, uint256 fee0, uint256 fee1, int256 excess, int256 hodlPnl);
 
     uint8 internal constant DEPOSIT = 0;
     uint8 internal constant WITHDRAW = 1;
     bytes internal constant REGISTER = hex"01"; // meter-only registration
     uint256 internal constant Q64 = 1 << 64;
+    uint256 internal constant H_DUST_DIV = 1_000_000; // as the hook: H_DUST = deposited value / 1e6
 
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
@@ -259,13 +261,12 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     /// @dev The indices as a sync now would leave them (fees from v4's feeGrowthInside).
-    function _idxNow() internal view returns (Idx memory x) {
+    function _idxNow() internal view returns (Idx memory x, uint256 fv) {
         x = idx;
         uint128 l = liquidity();
-        if (l == 0) return x;
+        if (l == 0) return (x, 0);
         (, uint256 f0Last, uint256 f1Last) = poolManager.getPositionInfo(id, positionKey());
         (uint256 f0, uint256 f1) = poolManager.getFeeGrowthInside(id, tickLower, tickUpper);
-        uint256 fv;
         unchecked {
             fv = NetMath.value0(FullMath.mulDiv(f0 - f0Last, l, FixedPoint128.Q128), _sHat(), false)
                 + FullMath.mulDiv(f1 - f1Last, l, FixedPoint128.Q128);
@@ -370,7 +371,8 @@ contract NetVault is ERC20, IUnlockCallback {
         Lp memory p = lps[lp];
         if (p.entryTs == 0) return t;
         uint256 sh = balanceOf[lp];
-        _checkpoint(p, _idxNow(), _bench(), sh);
+        (Idx memory x,) = _idxNow();
+        _checkpoint(p, x, _bench(), sh);
         t = _totals(p, sh);
     }
 
@@ -379,6 +381,35 @@ contract NetVault is ERC20, IUnlockCallback {
         Totals memory t = pendingTotals(lp);
         netC = int256(t.feeC) - int256(t.lvrC) - int256(t.costC);
         netF = int256(t.feeF) - int256(t.lvrF);
+    }
+
+    // ================================================================== exit fee (spec §2.5)
+
+    /// @dev PERF · min(φ·E', φ·H) for redeeming `shares` of the LP's `sh` (already checkpointed), with
+    ///      `vaultValue` the whole vault at P̂ including fees just collected. Token1, rounded down.
+    function _perfFee(Lp memory p, uint256 shares, uint256 sh, uint256 vaultValue, uint160 s)
+        internal
+        view
+        returns (uint256 fee, int256 excess, int256 h)
+    {
+        Totals memory t = _totals(p, sh);
+        int256 netF = int256(t.feeF) - int256(t.lvrF);
+        excess = int256(t.feeC) - int256(t.lvrC) - int256(t.costC) - (netF > 0 ? netF : int256(0)); // hurdle
+        uint256 dep = NetMath.value0(p.x0Dep, s, true) + p.y0Dep;
+        h = int256(FullMath.mulDiv(vaultValue, sh, totalSupply)) - int256(dep); // P&L vs HODL, per LP
+        fee = NetMath.perfFee(excess, h, p.hwmCarry, perfBps, uint128(shares), uint128(sh), dep / H_DUST_DIV);
+    }
+
+    /// @notice (fee, excess, H) that redeeming `shares` of `lp` would book now (token1 at P̂), before the
+    ///         split over the withdrawn tokens. Uses the meter's last touch, as the exit does.
+    function previewExitFee(address lp, uint256 shares) external view returns (uint256 fee, int256 excess, int256 h) {
+        Lp memory p = lps[lp];
+        uint256 sh = balanceOf[lp];
+        if (p.entryTs == 0 || shares == 0 || shares > sh) return (0, 0, 0);
+        (Idx memory x, uint256 fv) = _idxNow();
+        _checkpoint(p, x, _bench(), sh);
+        uint160 s = _sHat();
+        return _perfFee(p, shares, sh, _vaultValue(s) + fv, s);
     }
 
     // ================================================================== deposit / withdraw
@@ -432,6 +463,8 @@ contract NetVault is ERC20, IUnlockCallback {
         if (shares == 0 || shares > shBefore) revert InsufficientShares();
         Lp memory p = lps[lp];
         _checkpoint(p, idx, _bench(), shBefore);
+        uint160 s = _sHat();
+        (uint256 fee, int256 excess, int256 h) = _perfFee(p, shares, shBefore, _vaultValue(s), s);
 
         (out0, out1) = _redeem(shares);
         _burn(lp, shares);
@@ -441,9 +474,18 @@ contract NetVault is ERC20, IUnlockCallback {
             _scale(p, shBefore - shares, shBefore);
             lps[lp] = p;
         }
-        if (out0 > 0) ERC20(Currency.unwrap(c0)).safeTransfer(to, out0);
-        if (out1 > 0) ERC20(Currency.unwrap(c1)).safeTransfer(to, out1);
+        (uint256 f0, uint256 f1) = NetMath.splitFee(fee, out0, out1, s);
+        _send(f0, f1, curator);
+        out0 -= f0;
+        out1 -= f1;
+        _send(out0, out1, to);
+        emit ExitFee(lp, f0, f1, excess, h);
         emit Withdrawn(lp, shares, out0, out1);
+    }
+
+    function _send(uint256 a0, uint256 a1, address to) internal {
+        if (a0 > 0) ERC20(Currency.unwrap(c0)).safeTransfer(to, a0);
+        if (a1 > 0) ERC20(Currency.unwrap(c1)).safeTransfer(to, a1);
     }
 
     /// @dev Pull `shares`/supply of the position and of idle into the vault; return the amounts.
