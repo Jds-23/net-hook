@@ -72,4 +72,11 @@ library NetMath {
         uint256 sAvg = (uint256(sMeanX96) + uint256(TickMath.getSqrtPriceAtTick(t)) + 1) >> 1;
         return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(m, LvrMath.K_X128, 1 << 64), sAvg, Q96);
     }
+
+    /// @notice Expected LVR per unit liquidity over `secs` at the EWMA rate (spec §2.6), token1 X128, up.
+    function expectedPerL(uint96 rateX32, uint256 secs, uint160 sX96) internal pure returns (uint256) {
+        uint256 x = uint256(rateX32) * secs; // < 2^96 · 2^32
+        if (x == 0) return 0;
+        return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(x, LvrMath.K_X128, 1 << 32), sX96, Q96);
+    }
 }

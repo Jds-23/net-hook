@@ -379,6 +379,7 @@ contract NetHookTest is Test, Deployers {
     /// @dev A second deposit crystallises the first segment: pending net is unchanged (up to rounding).
     function test_deposit_checkpointKeepsNet() public {
         _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0); // past MIN_HOLD: realised LVR + stub
         _step(5, 3e19);
         _step(W, -4e19); // closes a window: LVR booked
         _step(W, 2e19);
@@ -403,6 +404,7 @@ contract NetHookTest is Test, Deployers {
     ///      (curator only while the mean is in range; benchmark always).
     function test_stub_wiredIntoPendingNet() public {
         _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0); // past MIN_HOLD: realised LVR + stub
         _step(5, 5e19);
         _step(W, -8e19); // windows close: rate > 0
         _step(W, 3e19);
@@ -426,6 +428,7 @@ contract NetHookTest is Test, Deployers {
     /// @dev Mean out of the curator's range: only the benchmark pays the stub.
     function test_stub_outOfRange_curatorPaysNone() public {
         _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0); // past MIN_HOLD: realised LVR + stub
         _step(5, -1e21); // price far above CHI
         _step(2 * W, 0);
         _step(W, 0);
@@ -436,6 +439,58 @@ contract NetHookTest is Test, Deployers {
         (int256 c2, int256 f2) = hook.pendingNet(id, _pkC());
         assertEq(c2, c1, "out of range: no curator stub");
         assertTrue(f2 != f1 || st == 0);
+    }
+
+    // ---------------------------------------------------------------- short-hold rule (spec §2.6)
+
+    /// @dev Swaps across a few windows so the EWMA rate is positive.
+    function _buildRate() internal {
+        _step(5, 5e19);
+        _step(W, -8e19);
+        _step(W, 6e19);
+        _step(W, -3e19);
+        (, uint96 rate) = hook.closeState(id);
+        assertGt(rate, 0);
+    }
+
+    function test_shortHold_boundary() public {
+        _buildRate();
+        vm.roll(block.number + 1);
+        _addCurated(1e19, _curatorData(2000));
+        NetHook.Account memory a = hook.getAccount(id, _pkC());
+        uint256 mh = hook.minHold(W);
+        assertEq(mh, 3600);
+
+        // hold = MIN_HOLD − 1: benchmark books rate × hold seconds
+        _step(uint32(mh - 1), 0);
+        (,,, uint256 lvrF) = hook.pendingTotals(id, _pkC());
+        (uint160 s, uint96 rate) = hook.closeState(id);
+        assertEq(lvrF, FullMath.mulDivRoundingUp(a.lF, NetMath.expectedPerL(rate, mh - 1, s), 1 << 128), "short");
+
+        // hold = MIN_HOLD: realised Λ_G since entry + stub
+        _step(1, 0);
+        (,,, lvrF) = hook.pendingTotals(id, _pkC());
+        (uint256 lvrG,) = hook.growth(id);
+        (uint256 st,) = _stubNow(CLO, CHI);
+        uint256 realised = FullMath.mulDivRoundingUp(a.lF, lvrG - a.lvrGlobalSnapX128, 1 << 128);
+        assertEq(lvrF, realised + uint256(_stubCost(a.lF, st)), "realised");
+    }
+
+    /// @dev JIT right after a window close, out before the next: books expected LVR for its hold, not 0.
+    function test_shortHold_intraWindowJIT_booksLvr() public {
+        _buildRate();
+        vm.roll(block.number + 1);
+        vm.warp((block.timestamp / W + 1) * W + 1); // just after a close
+        _addCurated(1e19, _curatorData(2000));
+        (, uint256 lvrC0,, uint256 lvrF0) = hook.pendingTotals(id, _pkC());
+        assertEq(lvrC0, 0, "same block: hold 0");
+        assertEq(lvrF0, 0);
+        _step(300, 0);
+        (, uint256 lvrC,, uint256 lvrF) = hook.pendingTotals(id, _pkC());
+        (uint160 s, uint96 rate) = hook.closeState(id);
+        assertEq(lvrC, FullMath.mulDivRoundingUp(1e19, NetMath.expectedPerL(rate, 300, s), 1 << 128), "curator");
+        assertGt(lvrC, 0);
+        assertGt(lvrF, 0);
     }
 
     function _swapGas(bool zfo) internal returns (uint256 used) {

@@ -88,4 +88,11 @@ contract NetMathTest is Test {
         // max of the two terms, priced at slightly different √P (lastTick differs), so compare loosely
         assertGe(both, p > r ? p : r);
     }
+
+    function testFuzz_expected_atUnitPrice(uint96 rate, uint32 secs) public pure {
+        // At √P = 1 the price step is exact: result = ceil(rate·secs·K / 2^32).
+        uint256 x = uint256(rate) * secs;
+        uint256 want = x == 0 ? 0 : FullMath.mulDivRoundingUp(x, LvrMath.K_X128, 1 << 32);
+        assertEq(NetMath.expectedPerL(rate, secs, uint160(Q96)), want);
+    }
 }

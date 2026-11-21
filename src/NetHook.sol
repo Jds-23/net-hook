@@ -53,6 +53,7 @@ contract NetHook is IHooks {
     int24 public constant MIN_WIDTH = 200; // ≈ ±1%: narrower positions are not registered
     uint256 public constant RATE_N_LOW = 144; // EWMA 1/144 per window at W = 600 (≈ 1 day)
     uint256 public constant RATE_N_HIGH = 24; // 1/24 per window at W = 3600
+    uint32 public constant MIN_HOLD_FLOOR = 3600; // MIN_HOLD = max(3600s, 2·W), spec §2.1
     uint16 public constant MAX_PERF_BPS = 3000; // spec §2.1: PERF capped at 30%
     /// @dev hookData flag: register this position with the meter. `0x01 ++ abi.encode(curator, perfBps)`
     ///      also opens a fee account for a fresh position (phase 2: one account per v4 position).
@@ -436,6 +437,7 @@ contract NetHook is IHooks {
         uint256 fee0InX128;
         uint256 fee1InX128;
         uint256 lvrInX128;
+        uint64 secondsIn;
         uint256 phiFeeX128; // Φ_G + Λ_G
         uint256 lvrGlobalX128;
         uint160 s; // √P̂
@@ -443,7 +445,7 @@ contract NetHook is IHooks {
 
     function _now(PoolId id, int24 lo, int24 hi, uint256 phiG) internal view returns (Now memory n) {
         (n.fee0InX128, n.fee1InX128) = poolManager.getFeeGrowthInside(id, lo, hi);
-        (n.lvrInX128,) = lvrGrowthInside(id, lo, hi);
+        (n.lvrInX128, n.secondsIn) = lvrGrowthInside(id, lo, hi);
         n.lvrGlobalX128 = growth[id].lvrGlobalX128;
         unchecked {
             n.phiFeeX128 = phiG + n.lvrGlobalX128;
@@ -516,31 +518,72 @@ contract NetHook is IHooks {
         return accounts[id][pk];
     }
 
-    /// @dev Exit stub per unit liquidity at the meter's last touch, and whether `lo ≤ mean tick < hi`.
-    function _stub(PoolId id, int24 lo, int24 hi) internal view returns (uint256 perL, bool inRange) {
-        Meter memory m = meter[id];
-        Close memory c = closeState[id];
-        uint256 W = m.window;
-        perL = NetMath.stubPerL(
-            m.lastTick, m.lastMeanQ8, m.lastTs - uint256(m.windowId) * W, W, c.rateX32, c.lastMeanSqrtPX96
-        );
-        int24 cur = LvrMath.floorTick(m.lastMeanQ8);
-        inRange = lo <= cur && cur < hi;
+    function minHold(uint256 W) public pure returns (uint256) {
+        return 2 * W > MIN_HOLD_FLOOR ? 2 * W : MIN_HOLD_FLOOR;
     }
 
-    /// @notice Curator and benchmark net results (fees − LVR, token1) if the position exited now, including
-    ///         the exit stub. The stub uses the meter's last touch; an exit touches the meter first.
-    function pendingNet(PoolId id, bytes32 pk) external view returns (int256 netC, int256 netF) {
+    /// @dev Exit-time view of the meter for one range.
+    struct Exit {
+        uint256 W;
+        uint256 tau; // seconds since the current window started
+        uint256 hold; // seconds since entry
+        bool inRange; // lo ≤ mean tick < hi
+    }
+
+    function _exitState(PoolId id, Account storage a) internal view returns (Exit memory e, Meter memory m) {
+        m = meter[id];
+        e.W = m.window;
+        e.tau = m.lastTs - uint256(m.windowId) * e.W;
+        e.hold = m.lastTs - uint256(a.entryTs);
+        int24 cur = LvrMath.floorTick(m.lastMeanQ8);
+        e.inRange = a.tickLower <= cur && cur < a.tickUpper;
+    }
+
+    /// @notice Totals since entry (token1) as they would be booked if the position exited at the meter's
+    ///         last touch: fees, and LVR = realised + exit stub, or the expected LVR for a short hold.
+    function _totals(PoolId id, bytes32 pk) internal view returns (Seg memory t, uint128 l) {
         Account storage a = accounts[id][pk];
-        Seg memory g =
-            _seg(a, _now(id, a.tickLower, a.tickUpper, _phiGView(id)), poolManager.getPositionLiquidity(id, pk));
-        (uint256 stub, bool inRange) = _stub(id, a.tickLower, a.tickUpper);
-        if (inRange) {
-            g.lvrC += FullMath.mulDivRoundingUp(poolManager.getPositionLiquidity(id, pk), stub, FixedPoint128.Q128);
+        l = poolManager.getPositionLiquidity(id, pk);
+        Now memory n = _now(id, a.tickLower, a.tickUpper, _phiGView(id));
+        Seg memory g = _seg(a, n, l);
+        t.feeC = a.accFeeC + g.feeC;
+        t.feeF = a.accFeeF + g.feeF;
+        (Exit memory e, Meter memory m) = _exitState(id, a);
+        uint96 rate = closeState[id].rateX32;
+        if (e.hold < minHold(e.W)) {
+            // spec §2.6: book the expected LVR. Curator seconds = closed-window seconds inside since entry
+            // plus the open span if in range, capped at the hold (deviation: the spec's closed-window
+            // seconds alone book 0 for a JIT inside one window).
+            uint256 secsC;
+            unchecked {
+                secsC = uint64(n.secondsIn - a.secondsInsideSnap);
+            }
+            if (e.inRange) secsC += e.tau + e.W / 2;
+            if (secsC > e.hold) secsC = e.hold;
+            t.lvrC = FullMath.mulDivRoundingUp(l, NetMath.expectedPerL(rate, secsC, n.s), FixedPoint128.Q128);
+            t.lvrF = FullMath.mulDivRoundingUp(a.lF, NetMath.expectedPerL(rate, e.hold, n.s), FixedPoint128.Q128);
+        } else {
+            uint256 stub = NetMath.stubPerL(m.lastTick, m.lastMeanQ8, e.tau, e.W, rate, n.s);
+            t.lvrC = a.accLvrC + g.lvrC + (e.inRange ? FullMath.mulDivRoundingUp(l, stub, FixedPoint128.Q128) : 0);
+            t.lvrF = a.accLvrF + g.lvrF + FullMath.mulDivRoundingUp(a.lF, stub, FixedPoint128.Q128);
         }
-        g.lvrF += FullMath.mulDivRoundingUp(a.lF, stub, FixedPoint128.Q128);
-        netC = int256(a.accFeeC + g.feeC) - int256(a.accLvrC + g.lvrC);
-        netF = int256(a.accFeeF + g.feeF) - int256(a.accLvrF + g.lvrF);
+    }
+
+    /// @notice Curator and benchmark net results (fees − LVR, token1) if the position exited now. Uses the
+    ///         meter's last touch; an exit touches the meter first.
+    function pendingTotals(PoolId id, bytes32 pk)
+        external
+        view
+        returns (uint256 feeC, uint256 lvrC, uint256 feeF, uint256 lvrF)
+    {
+        (Seg memory t,) = _totals(id, pk);
+        return (t.feeC, t.lvrC, t.feeF, t.lvrF);
+    }
+
+    function pendingNet(PoolId id, bytes32 pk) external view returns (int256 netC, int256 netF) {
+        (Seg memory t,) = _totals(id, pk);
+        netC = int256(t.feeC) - int256(t.lvrC);
+        netF = int256(t.feeF) - int256(t.lvrF);
     }
 
     function _registerTick(PoolId id, int24 t, int24 tickSpacing) internal {
