@@ -516,11 +516,29 @@ contract NetHook is IHooks {
         return accounts[id][pk];
     }
 
-    /// @notice Curator and benchmark net results so far (fees − LVR, token1), before the exit stub.
+    /// @dev Exit stub per unit liquidity at the meter's last touch, and whether `lo ≤ mean tick < hi`.
+    function _stub(PoolId id, int24 lo, int24 hi) internal view returns (uint256 perL, bool inRange) {
+        Meter memory m = meter[id];
+        Close memory c = closeState[id];
+        uint256 W = m.window;
+        perL = NetMath.stubPerL(
+            m.lastTick, m.lastMeanQ8, m.lastTs - uint256(m.windowId) * W, W, c.rateX32, c.lastMeanSqrtPX96
+        );
+        int24 cur = LvrMath.floorTick(m.lastMeanQ8);
+        inRange = lo <= cur && cur < hi;
+    }
+
+    /// @notice Curator and benchmark net results (fees − LVR, token1) if the position exited now, including
+    ///         the exit stub. The stub uses the meter's last touch; an exit touches the meter first.
     function pendingNet(PoolId id, bytes32 pk) external view returns (int256 netC, int256 netF) {
         Account storage a = accounts[id][pk];
         Seg memory g =
             _seg(a, _now(id, a.tickLower, a.tickUpper, _phiGView(id)), poolManager.getPositionLiquidity(id, pk));
+        (uint256 stub, bool inRange) = _stub(id, a.tickLower, a.tickUpper);
+        if (inRange) {
+            g.lvrC += FullMath.mulDivRoundingUp(poolManager.getPositionLiquidity(id, pk), stub, FixedPoint128.Q128);
+        }
+        g.lvrF += FullMath.mulDivRoundingUp(a.lF, stub, FixedPoint128.Q128);
         netC = int256(a.accFeeC + g.feeC) - int256(a.accLvrC + g.lvrC);
         netF = int256(a.accFeeF + g.feeF) - int256(a.accLvrF + g.lvrF);
     }

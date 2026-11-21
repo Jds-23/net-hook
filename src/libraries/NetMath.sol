@@ -2,6 +2,8 @@
 pragma solidity ^0.8.26;
 
 import {FullMath} from "v4-core/src/libraries/FullMath.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {LvrMath} from "./LvrMath.sol";
 
 /// @title NetMath
 /// @notice Fixed-point arithmetic for Net's benchmark index and exit fee (fixes/net-v2-spec.md §2.4–2.6).
@@ -41,5 +43,33 @@ library NetMath {
     function fullRangeLiquidity(uint256 v, uint160 sX96) internal pure returns (uint128) {
         uint256 l = FullMath.mulDivRoundingUp(v, Q96, 2 * uint256(sX96));
         return l > type(uint128).max ? type(uint128).max : uint128(l);
+    }
+
+    /// @notice Exit stub per unit liquidity (spec §2.4): LVR over the unbooked span from the centre of the
+    ///         last closed window to the exit block, duration W/2 + τ. Token1 X128, rounded up.
+    /// @dev Both terms are in ticks² over that span, X64 (enough fraction bits that a 1-unit rounding
+    ///      is < 1e-12 relative even for sub-tick displacements):
+    ///        partial = d²/2^16 · (τ + W/2)/(τ + W/3)    (d = lastTick·256 − lastMeanQ8; E[(x_t − m)²] = σ²(τ + W/3))
+    ///        rate    = rateX32 · (τ + W/2) / 2^32
+    ///      max(partial, rate) removes the exit-timing bias. The price is the arithmetic mean of √P̂ and
+    ///      √P at lastTick + 1 (rounded up).
+    /// @param lastTick block-start tick of the exit block (never live slot0)
+    /// @param tau seconds since the current window started, < W
+    function stubPerL(int24 lastTick, int40 lastMeanQ8, uint256 tau, uint256 W, uint96 rateX32, uint160 sMeanX96)
+        internal
+        pure
+        returns (uint256)
+    {
+        int256 d = int256(lastTick) * 256 - int256(lastMeanQ8);
+        uint256 dm = uint256(d * d); // < 2^58
+        // (τ + W/2)/(τ + W/3) = 3(2τ + W) / (2(3τ + W)); the 2^32/2^16 scale folds into the numerator.
+        // dm·3(2τ+W) < 2^58·2^15; × 2^48 inside mulDiv's 512-bit product.
+        uint256 partialX64 = FullMath.mulDivRoundingUp(dm * 3 * (2 * tau + W), 1 << 48, 2 * (3 * tau + W));
+        uint256 rateSpanX64 = uint256(rateX32) * (2 * tau + W) << 31; // rateX32 · (τ + W/2) · 2^32, exact
+        uint256 m = partialX64 > rateSpanX64 ? partialX64 : rateSpanX64;
+        if (m == 0) return 0;
+        int24 t = lastTick < TickMath.MAX_TICK ? lastTick + 1 : lastTick;
+        uint256 sAvg = (uint256(sMeanX96) + uint256(TickMath.getSqrtPriceAtTick(t)) + 1) >> 1;
+        return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(m, LvrMath.K_X128, 1 << 64), sAvg, Q96);
     }
 }

@@ -8,6 +8,7 @@ import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
@@ -306,6 +307,19 @@ contract NetHookTest is Test, Deployers {
         return Position.calculatePositionKey(address(modifyLiquidityRouter), CLO, CHI, SALT_C);
     }
 
+    /// @dev Expected stub per unit L from public meter state (mirrors NetHook._stub).
+    function _stubNow(int24 lo, int24 hi) internal view returns (uint256 perL, bool inRange) {
+        (, uint32 lts, int24 lt, uint32 wid,, int40 mq8, uint16 w) = hook.meter(id);
+        (uint160 s, uint96 rate) = hook.closeState(id);
+        perL = NetMath.stubPerL(lt, mq8, lts - uint256(wid) * w, w, rate, s);
+        int24 cur = LvrMath.floorTick(mq8);
+        inRange = lo <= cur && cur < hi;
+    }
+
+    function _stubCost(uint256 l, uint256 perL) internal pure returns (int256) {
+        return int256(FullMath.mulDivRoundingUp(l, perL, 1 << 128));
+    }
+
     function test_account_opensWithCurator() public {
         _step(3, 2e19);
         uint256 b0 = currency0.balanceOfSelf();
@@ -370,16 +384,58 @@ contract NetHookTest is Test, Deployers {
         _step(W, 2e19);
         (int256 c0, int256 f0) = hook.pendingNet(id, _pkC());
         NetHook.Account memory a0 = hook.getAccount(id, _pkC());
-        vm.roll(block.number + 1);
-        _addCurated(2e19, "");
+        _addCurated(2e19, ""); // same block: no new touch, so the stub per L is unchanged
         (int256 c1, int256 f1) = hook.pendingNet(id, _pkC());
         NetHook.Account memory a1 = hook.getAccount(id, _pkC());
-        assertApproxEqAbs(c1, c0, 2, "netC");
-        assertApproxEqAbs(f1, f0, 2, "netF");
+        // Entry gets no credit (spec §2.4): the new liquidity also pays the open stub span.
+        (uint256 stub, bool inRange) = _stubNow(CLO, CHI);
+        assertTrue(inRange);
+        assertGt(stub, 0);
+        assertApproxEqAbs(c1, c0 - _stubCost(3e19, stub) + _stubCost(1e19, stub), 3, "netC");
+        assertApproxEqAbs(f1, f0 - _stubCost(a1.lF, stub) + _stubCost(a0.lF, stub), 3, "netF");
         assertGt(a1.lF, a0.lF);
         assertGt(a1.x0Dep + a1.y0Dep, a0.x0Dep + a0.y0Dep);
         assertGt(a1.accLvrC, 0, "realised LVR crystallised");
         assertEq(a1.entryTs, a0.entryTs, "entry kept");
+    }
+
+    /// @dev With no swaps between two touches, pending net moves by exactly the change in the stub
+    ///      (curator only while the mean is in range; benchmark always).
+    function test_stub_wiredIntoPendingNet() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(5, 5e19);
+        _step(W, -8e19); // windows close: rate > 0
+        _step(W, 3e19);
+        (, uint96 rate) = hook.closeState(id);
+        assertGt(rate, 0);
+        vm.roll(block.number + 1);
+        vm.warp((block.timestamp / W + 1) * W + 1);
+        _step(0, 0);
+        (int256 c1, int256 f1) = hook.pendingNet(id, _pkC());
+        (uint256 s1, bool in1) = _stubNow(CLO, CHI);
+        _step(W - 10, 0);
+        (int256 c2, int256 f2) = hook.pendingNet(id, _pkC());
+        (uint256 s2,) = _stubNow(CLO, CHI);
+        assertTrue(in1);
+        assertTrue(s1 != s2);
+        uint128 lF = hook.getAccount(id, _pkC()).lF;
+        assertApproxEqAbs(c2 - c1, _stubCost(1e19, s1) - _stubCost(1e19, s2), 1, "curator");
+        assertApproxEqAbs(f2 - f1, _stubCost(lF, s1) - _stubCost(lF, s2), 1, "benchmark");
+    }
+
+    /// @dev Mean out of the curator's range: only the benchmark pays the stub.
+    function test_stub_outOfRange_curatorPaysNone() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(5, -1e21); // price far above CHI
+        _step(2 * W, 0);
+        _step(W, 0);
+        (uint256 st, bool inR) = _stubNow(CLO, CHI);
+        assertFalse(inR);
+        (int256 c1, int256 f1) = hook.pendingNet(id, _pkC());
+        _step(W / 2, 0);
+        (int256 c2, int256 f2) = hook.pendingNet(id, _pkC());
+        assertEq(c2, c1, "out of range: no curator stub");
+        assertTrue(f2 != f1 || st == 0);
     }
 
     function _swapGas(bool zfo) internal returns (uint256 used) {
