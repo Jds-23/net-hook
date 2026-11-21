@@ -1,0 +1,78 @@
+import { getDeployment, netActions, netWalletActions } from '@net-hook/sdk'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+import { erc20Abi, parseUnits, zeroAddress } from 'viem'
+import { useConnection, usePublicClient, useReadContracts, useWalletClient } from 'wagmi'
+import { chain } from './wagmi.ts'
+
+export const deployment = getDeployment(chain.id)
+
+export const REFETCH_MS = 10_000
+
+export function usePublicNet() {
+  const client = usePublicClient({ chainId: chain.id })
+  return useMemo(() => client.extend(netActions()), [client])
+}
+
+/** Wallet client with Net write actions, only when connected to the deployment chain. */
+export function useWalletNet() {
+  const { chainId, status } = useConnection()
+  const { data } = useWalletClient({ chainId: chain.id })
+  const ready = status === 'connected' && chainId === chain.id && !!data
+  return useMemo(() => (ready && data ? data.extend(netWalletActions()) : undefined), [ready, data])
+}
+
+/** Read hook for Net data: polled, keyed under `net` so writes can invalidate everything. */
+export function useNetQuery<T>(key: readonly unknown[], fn: () => Promise<T>, enabled = true) {
+  return useQuery({ queryKey: ['net', ...key], queryFn: fn, refetchInterval: REFETCH_MS, enabled })
+}
+
+export function useInvalidateNet() {
+  const qc = useQueryClient()
+  return () => qc.invalidateQueries()
+}
+
+const tokenAddrs = [deployment.token0, deployment.token1] as const
+
+export function useTokenSymbols() {
+  const { data } = useReadContracts({
+    contracts: tokenAddrs.map((address) => ({ address, abi: erc20Abi, functionName: 'symbol' }) as const),
+    query: { staleTime: Number.POSITIVE_INFINITY },
+  })
+  return [data?.[0]?.result ?? 'token0', data?.[1]?.result ?? 'token1'] as const
+}
+
+export function useTokenBalances() {
+  const { address } = useConnection()
+  return useReadContracts({
+    contracts: tokenAddrs.map(
+      (token) =>
+        ({
+          address: token,
+          abi: erc20Abi,
+          functionName: 'balanceOf',
+          args: [address ?? zeroAddress],
+        }) as const,
+    ),
+    query: { enabled: !!address, refetchInterval: REFETCH_MS, select: (r) => r.map((x) => x.result) },
+  })
+}
+
+export function useDebounced<T>(value: T, ms = 300) {
+  const [v, setV] = useState(value)
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms)
+    return () => clearTimeout(t)
+  }, [value, ms])
+  return v
+}
+
+/** Parse an 18-decimal amount; undefined when empty or malformed. */
+export function parseAmount(s: string) {
+  if (!/^\d*\.?\d*$/.test(s) || s === '' || s === '.') return undefined
+  try {
+    return parseUnits(s, 18)
+  } catch {
+    return undefined
+  }
+}

@@ -1,11 +1,12 @@
 # Net hook TypeScript SDK and CLI
 
-`ts/` holds two private pnpm packages for the Net hook deployment on Unichain Sepolia (chain 1301).
+`ts/` holds three private pnpm packages for the Net hook deployment on Unichain Sepolia (chain 1301).
 
 | Package | Path | Contents |
 |---|---|---|
 | `@net-hook/sdk` | `packages/sdk` | viem actions for `NetHook` and `NetVault`, ABIs, deployment addresses |
 | `@net-hook/cli` | `packages/cli` | The `net` command, built with incur |
+| `@net-hook/ui` | `packages/ui` | Browser demo of the SDK: meter, vault, LP, faucet, deposit, withdraw |
 
 ## Requirements
 
@@ -25,6 +26,7 @@ Run these from `ts/`.
 | `pnpm check` | Runs Biome. |
 | `pnpm test` | Runs vitest in both packages against an anvil fork of Unichain Sepolia. |
 | `pnpm net <command>` | Runs the CLI. |
+| `pnpm ui` | Starts the UI dev server. `VITE_RPC_URL` overrides the RPC. |
 
 The tests fork `https://sepolia.unichain.org` unless `FORK_URL` is set. They fail if the RPC is not reachable.
 
@@ -103,3 +105,5 @@ Each action is also a standalone function that takes the client as its first arg
 `buildSwapParams({ zeroForOne, amountIn, limitTick? })` builds the exact-input `SwapParams` that `rebalance` sends. Without `limitTick`, the price limit is the v4 minimum or maximum. `getSqrtPriceAtTick` is a port of v4 `TickMath.getSqrtPriceAtTick`.
 
 `rebalance` reverts in the client if the signer is not the vault curator.
+
+`deposit` takes an optional `onStep` callback. It reports each approval as `pending`, then `confirmed` with its hash or `skipped` when the allowance already covers it, and reports the deposit as `pending` before and after it is sent. The format helpers (`amount`, `priceAtTick`, `fromX32`, `fromX128`, `trimDecimals`) are exported too.
