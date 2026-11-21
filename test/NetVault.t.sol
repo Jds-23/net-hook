@@ -225,10 +225,11 @@ contract NetVaultTest is Test, Deployers {
             if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
             if ((seed >> 210) % 4 == 0) {
                 // A vault sync mid-way values the fees collected so far at the P̂ of that moment; make
-                // the hook twin crystallise at the same moment (remove 1 unit of L).
+                // the hook twin crystallise at the same moment (remove a negligible 1e9 of L: the test
+                // router asserts that a removal returns tokens).
                 _deposit(BOB, 1e10, 1e10);
                 modifyLiquidityRouter.modifyLiquidity(
-                    key, ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: -1, salt: SALT_H}), ""
+                    key, ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: -1e9, salt: SALT_H}), ""
                 );
             }
         }
@@ -430,6 +431,7 @@ contract NetVaultTest is Test, Deployers {
         assertLt(cost, 2e19 / 20, "bounded: fee + impact on the remaining depth");
         assertFalse(hook.registered(id, pkOld), "old range deregistered");
         assertTrue(hook.registered(id, vault.positionKey()), "new range registered");
+        assertEq(hook.rangesOf(id, address(vault)), 1, "a roll uses one cap slot");
         assertEq(vault.tickLower(), -1000);
         assertEq(vault.tickUpper(), 1400);
         assertGt(vault.liquidity(), 0);

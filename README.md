@@ -9,7 +9,8 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 | 1 | Meter: window-mean accumulator, `_touch`/`_close` (2.3), registered ticks + `lvrGrowthInside` (2.4, 2.7), `LvrMath` (2.1) | done, tested |
 | 2 | Benchmark index Φ_G, exit stub, short-hold rule, hurdle + HODL cap, exit fee via `afterRemoveLiquidityReturnDelta` (2.4–2.6) | done, tested (branch `feat/phase-2-exit-fee`) |
 | 3a | `NetVault`: per-LP accounts (benchmark, HODL cap, HWM per LP), exit fee on redemption, curator rebalance with swap cost booked at P̂ (2.5) | done, tested (branch `feat/phase-3-vault`) |
-| 3b+ | Curator range cap, invariant runs, Unichain Sepolia deploy, demo | todo |
+| 3b | Curator range cap (2.7), griefed-bitmap gas bound (4.9) | done, tested (branch `feat/phase-3b-cap`) |
+| 3c+ | Invariant runs, Unichain Sepolia deploy, demo | todo |
 
 ## Run
 ```
@@ -56,7 +57,15 @@ withdraw ≈ 529k, rebalance with swap ≈ 791k (median). Sizes: NetHook 21.8 KB
 - `afterInitialize` seeds `cum` with the initial tick from the window start. The spec's `cum = 0` would drag
   the first window mean toward tick 0.
 - `Meter` packs `uint40 lastBlock` and `uint16 window` (per-pool W from the fee tier) into the hot slot.
-- Registration is opt-in via `hookData = 0x01` on add; per-curator range cap not enforced yet.
+- Registration is opt-in via `hookData = 0x01` on add. The `MAX_RANGES_PER_CURATOR = 4` cap counts live
+  registered ranges per registrant: the hookData curator, else the position owner (so meter-only
+  registrations through a shared router all count against the router; vaults call the PoolManager
+  directly). Over the cap the position is simply not registered. The cap does not stop sybil curators:
+  `minRegisterLiquidity` (deploy parameter) and `MIN_WIDTH` are the real griefing cost.
+- `lvrOutsideX128` is stored + 1 so its slot is never zero: the registrant pays the zero → nonzero write
+  and a mean crossing costs ≈ 10.8k gas (was ≈ 28k on a never-crossed tick). With every tick spacing in
+  ±5% registered (81 ranges, 51 ticks crossed at spacing 10) one window close costs ≈ +552k gas; the
+  spec's 160–185k estimate assumed fewer ticks.
 - `secondsGlobal` counts closed windows, including untouched ones.
 - Phase 2 accounts are per v4 position (key = owner, range, salt), opened by register hookData
   `0x01 ++ abi.encode(curator, perfBps)` on a fresh position only. They remain for direct curated
