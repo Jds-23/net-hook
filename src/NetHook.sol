@@ -16,6 +16,7 @@ import {BeforeSwapDelta, BeforeSwapDeltaLibrary} from "v4-core/src/types/BeforeS
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 
 import {LvrMath} from "./libraries/LvrMath.sol";
+import {NetMath} from "./libraries/NetMath.sol";
 
 /// @title NetHook (phase 1: the LVR meter)
 /// @notice Records a manipulation-resistant price path that v4 pools do not keep, and turns it into
@@ -84,7 +85,15 @@ contract NetHook is IHooks {
         uint64 secondsGlobal; // Σ closed window lengths
     }
 
+    /// @dev Full-range benchmark index (spec §2.5). phiGX128 is two's complement: only differences are used.
+    struct Bench {
+        uint256 phiGX128; // Σ (ΔFG0·P̂ + ΔFG1 − ΔΛ_G), token1 per unit full-range L, X128
+        uint256 fg0LastX128; // feeGrowthGlobal0 at the last benchmark accrual
+        uint256 fg1LastX128;
+    }
+
     mapping(PoolId => Meter) public meter;
+    mapping(PoolId => Bench) public bench;
     mapping(PoolId => Close) public closeState;
     mapping(PoolId => Growth) public growth;
     mapping(PoolId => mapping(int16 => uint256)) internal regBitmap;
@@ -259,11 +268,36 @@ contract NetHook is IHooks {
 
         _crossRegistered(id, tickSpacing, LvrMath.floorTick(prevQ8), LvrMath.floorTick(newQ8));
 
+        // Φ_G: fees since the last accrual are valued at the price in force before this close.
+        Bench storage b = _accrueFees(id, c.lastMeanSqrtPX96);
+        unchecked {
+            b.phiGX128 -= inc;
+        }
+
         c.rateX32 = _nextRate(c.rateX32, prevQ8, newQ8, W);
         c.lastMeanSqrtPX96 = sNew;
         closeState[id] = c;
 
         emit WindowClosed(id, windowId, newQ8, inc);
+    }
+
+    /// @dev Add fees earned per unit full-range liquidity since the last accrual to Φ_G, valued at `s`.
+    ///      Called from `_close` and at every LP checkpoint.
+    function _accrueFees(PoolId id, uint160 s) internal returns (Bench storage b) {
+        b = bench[id];
+        (uint256 fg0, uint256 fg1) = poolManager.getFeeGrowthGlobals(id);
+        uint256 d0;
+        uint256 d1;
+        unchecked {
+            d0 = fg0 - b.fg0LastX128;
+            d1 = fg1 - b.fg1LastX128;
+        }
+        if (d0 == 0 && d1 == 0) return b;
+        unchecked {
+            b.phiGX128 += NetMath.phiFeeIncrement(d0, d1, s);
+        }
+        b.fg0LastX128 = fg0;
+        b.fg1LastX128 = fg1;
     }
 
     /// @dev EWMA of 1.5·dm/(2^16·W), ticks² per second in X32. dm < 2^58, so x < 2^75.
@@ -397,19 +431,11 @@ contract NetHook is IHooks {
         revert HookNotImplemented();
     }
 
-    function beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata)
-        external
-        pure
-        returns (bytes4)
-    {
+    function beforeDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
         revert HookNotImplemented();
     }
 
-    function afterDonate(address, PoolKey calldata, uint256, uint256, bytes calldata)
-        external
-        pure
-        returns (bytes4)
-    {
+    function afterDonate(address, PoolKey calldata, uint256, uint256, bytes calldata) external pure returns (bytes4) {
         revert HookNotImplemented();
     }
 }

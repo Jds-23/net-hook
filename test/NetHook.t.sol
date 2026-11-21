@@ -7,12 +7,14 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {LvrMath} from "../src/libraries/LvrMath.sol";
+import {NetMath} from "../src/libraries/NetMath.sol";
 
 contract NetHookTest is Test, Deployers {
     using PoolIdLibrary for PoolKey;
@@ -197,14 +199,18 @@ contract NetHookTest is Test, Deployers {
 
         // A second registered position sharing LO.
         modifyLiquidityRouter.modifyLiquidity(
-            key, ModifyLiquidityParams({tickLower: LO, tickUpper: 3000, liquidityDelta: 1e19, salt: bytes32(uint256(1))}), hex"01"
+            key,
+            ModifyLiquidityParams({tickLower: LO, tickUpper: 3000, liquidityDelta: 1e19, salt: bytes32(uint256(1))}),
+            hex"01"
         );
         (,, refs) = hook.ticks(id, LO);
         assertEq(refs, 2);
 
         // Too narrow: not registered.
         modifyLiquidityRouter.modifyLiquidity(
-            key, ModifyLiquidityParams({tickLower: -50, tickUpper: 50, liquidityDelta: 1e19, salt: bytes32(uint256(2))}), hex"01"
+            key,
+            ModifyLiquidityParams({tickLower: -50, tickUpper: 50, liquidityDelta: 1e19, salt: bytes32(uint256(2))}),
+            hex"01"
         );
         (,, uint32 r50) = hook.ticks(id, -50);
         assertEq(r50, 0);
@@ -218,6 +224,62 @@ contract NetHookTest is Test, Deployers {
         assertEq(refs, 1);
         vm.expectRevert(abi.encodeWithSelector(NetHook.NotRegistered.selector, HI));
         hook.lvrGrowthInside(id, LO, HI);
+    }
+
+    // ---------------------------------------------------------------- benchmark index Φ_G (spec §2.5)
+
+    function _phiPlusLvr() internal view returns (uint256 x) {
+        (uint256 phi,,) = hook.bench(id);
+        (uint256 lvr,) = hook.growth(id);
+        unchecked {
+            x = phi + lvr;
+        }
+    }
+
+    /// @dev oneForZero swaps pay fees in token1 only, so Φ_G + Λ_G must equal feeGrowthGlobal1 exactly.
+    function test_phi_token1Fees_exact() public {
+        _step(5, -3e19);
+        _step(W, -2e19);
+        _step(3 * W, -4e19);
+        _step(W, 0); // close the last window: fees accrue into Φ_G at closes
+        (uint256 fg0, uint256 fg1) = manager.getFeeGrowthGlobals(id);
+        assertEq(fg0, 0);
+        assertGt(fg1, 0);
+        (, uint256 fg0L, uint256 fg1L) = hook.bench(id);
+        assertEq(fg0L, fg0);
+        assertEq(fg1L, fg1);
+        assertEq(_phiPlusLvr(), fg1, "phi + lvr == fg1");
+    }
+
+    /// @dev One window, both tokens: fees are valued at the price in force before the close. A real
+    ///      full-range position earns exactly feeGrowthGlobal, so Φ_G tracks it per unit liquidity.
+    function test_phi_matchesFullRangePosition_oneWindow() public {
+        int24 lo = TickMath.minUsableTick(key.tickSpacing);
+        int24 hi = TickMath.maxUsableTick(key.tickSpacing);
+        modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: lo, tickUpper: hi, liquidityDelta: 1e18, salt: bytes32(uint256(9))}),
+            ""
+        );
+        (uint256 fgIn0Before, uint256 fgIn1Before) = manager.getFeeGrowthInside(id, lo, hi);
+        (uint160 s0,) = hook.closeState(id);
+        uint32 tStart = uint32(block.timestamp);
+        _step(1, 4e19);
+        swap(key, false, -6e19, ""); // both directions, same block
+        swap(key, true, -1e19, "");
+        // next window: one close
+        vm.roll(block.number + 1);
+        vm.warp((tStart / W + 1) * W + 1);
+        swap(key, true, -1, "");
+        (uint256 fgIn0, uint256 fgIn1) = manager.getFeeGrowthInside(id, lo, hi);
+        (uint256 fg0, uint256 fg1) = manager.getFeeGrowthGlobals(id);
+        assertEq(fgIn0 - fgIn0Before, fg0, "full range earns global0");
+        assertEq(fgIn1 - fgIn1Before, fg1, "full range earns global1");
+        // The final tiny swap's fee landed after the close: exclude it via the snapshot.
+        (, uint256 fg0L, uint256 fg1L) = hook.bench(id);
+        assertEq(_phiPlusLvr(), NetMath.phiFeeIncrement(fg0L, fg1L, s0));
+        assertGt(fg0L, 0);
+        assertGt(fg1L, 0);
     }
 
     function _swapGas(bool zfo) internal returns (uint256 used) {
