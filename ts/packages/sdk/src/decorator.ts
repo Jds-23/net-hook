@@ -1,6 +1,7 @@
 import type { Client } from 'viem'
 import * as hook from './actions/hook.ts'
 import * as vault from './actions/vault.ts'
+import * as writes from './actions/writes.ts'
 
 type Bind<fn> = fn extends (client: Client, ...args: infer rest) => infer r ? (...args: rest) => r : never
 
@@ -21,5 +22,19 @@ export function netActions() {
     getPendingTotals: ((p) => vault.getPendingTotals(client, p)) as Bind<typeof vault.getPendingTotals>,
     getPendingNet: ((p) => vault.getPendingNet(client, p)) as Bind<typeof vault.getPendingNet>,
     previewExitFee: ((p) => vault.previewExitFee(client, p)) as Bind<typeof vault.previewExitFee>,
+  })
+}
+
+type WalletClient = Parameters<typeof writes.deposit>[0]
+type BindW<fn> = fn extends (client: WalletClient, ...args: infer rest) => infer r
+  ? (...args: rest) => r
+  : never
+
+export function netWalletActions() {
+  return (client: WalletClient) => ({
+    deposit: ((p) => writes.deposit(client, p)) as BindW<typeof writes.deposit>,
+    withdraw: ((p) => writes.withdraw(client, p)) as BindW<typeof writes.withdraw>,
+    rebalance: ((p) => writes.rebalance(client, p)) as BindW<typeof writes.rebalance>,
+    mint: ((p) => writes.mint(client, p)) as BindW<typeof writes.mint>,
   })
 }
