@@ -1,4 +1,6 @@
 import { type Address, encodeFunctionData, erc20Abi, type Hex, parseAbi } from 'viem'
+import { poolSwapTestAbi } from '../abis.ts'
+import type { PoolKey } from '../deployments.ts'
 import { netVaultAbi } from '../generated.ts'
 
 /** One call of a batch, e.g. for a smart account userOp. */
@@ -73,4 +75,43 @@ export function mintCall({ token, amount, to }: { token: Address; amount: bigint
     to: token,
     data: encodeFunctionData({ abi: mockErc20Abi, functionName: 'mint', args: [to, amount] }),
   } satisfies Call
+}
+
+/**
+ * Exact-input swap through `PoolSwapTest`: the approval (left out when `allowance` covers
+ * `amountIn`) then the swap. The swap stops at `sqrtPriceLimitX96` instead of reverting.
+ */
+export function swapCalls({
+  router,
+  key,
+  zeroForOne,
+  amountIn,
+  sqrtPriceLimitX96,
+  allowance,
+}: {
+  router: Address
+  key: PoolKey
+  zeroForOne: boolean
+  amountIn: bigint
+  sqrtPriceLimitX96: bigint
+  allowance?: bigint
+}): Call[] {
+  const tokenIn = zeroForOne ? key.currency0 : key.currency1
+  const calls: Call[] = []
+  if (allowance === undefined || allowance < amountIn)
+    calls.push(approveCall({ token: tokenIn, spender: router, amount: amountIn }))
+  calls.push({
+    to: router,
+    data: encodeFunctionData({
+      abi: poolSwapTestAbi,
+      functionName: 'swap',
+      args: [
+        key,
+        { zeroForOne, amountSpecified: -amountIn, sqrtPriceLimitX96 },
+        { takeClaims: false, settleUsingBurn: false },
+        '0x',
+      ],
+    }),
+  })
+  return calls
 }
