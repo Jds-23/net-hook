@@ -9,7 +9,8 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
-import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
@@ -96,7 +97,7 @@ contract NetVaultTest is Test, Deployers {
     function _noise(uint256 rounds, uint32 dt) internal {
         for (uint256 i; i < rounds; i++) {
             _step(dt, 4e19);
-            swap(key, false, -4e19, "");
+            swap(key, false, 4e19, ""); // exact output: buy the token0 back, so the price returns at any level
         }
     }
 
@@ -392,5 +393,95 @@ contract NetVaultTest is Test, Deployers {
         if (h <= 0) assertEq(fee, 0);
         else assertLe(fee * 10_000 * sh, 2000 * uint256(h) * shares + sh * 10_000);
         if (shares > 1e9) assertGt(lp, 0);
+    }
+
+    // ---------------------------------------------------------------- 3a-4: rebalance
+
+    function _rebalance(int24 lo, int24 hi, bool zfo, int256 amt) internal returns (uint256 cost) {
+        SwapParams memory sp = SwapParams({
+            zeroForOne: zfo,
+            amountSpecified: amt,
+            sqrtPriceLimitX96: zfo ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+        });
+        vm.prank(CURATOR);
+        cost = vault.rebalance(lo, hi, sp);
+    }
+
+    function test_rebalance_onlyCurator() public {
+        _deposit(ALICE, 1e20, 1e20);
+        SwapParams memory sp;
+        vm.prank(ALICE);
+        vm.expectRevert(NetVault.NotCurator.selector);
+        vault.rebalance(-1000, 1000, sp);
+    }
+
+    /// @dev The swap's loss at P̂ is booked to the curator side exactly; ranges re-register; ℓ_f fixed.
+    function test_rebalance_booksSwapCost_movesRange() public {
+        uint256 sh = _deposit(ALICE, 1e20, 1e20);
+        bytes32 pkOld = vault.positionKey();
+        _step(3600, 0);
+        _noise(5, 60);
+        _step(W, 0);
+        _step(1, 0);
+        uint128 lF = vault.getLp(ALICE).lF;
+        NetVault.Totals memory t0 = vault.pendingTotals(ALICE);
+        uint256 cost = _rebalance(-1000, 1400, true, -2e19); // sell 2e19 token0
+        assertGt(cost, 0, "swap fee + impact cost at P-hat");
+        assertLt(cost, 2e19 / 20, "bounded: fee + impact on the remaining depth");
+        assertFalse(hook.registered(id, pkOld), "old range deregistered");
+        assertTrue(hook.registered(id, vault.positionKey()), "new range registered");
+        assertEq(vault.tickLower(), -1000);
+        assertEq(vault.tickUpper(), 1400);
+        assertGt(vault.liquidity(), 0);
+        NetVault.Totals memory t1 = vault.pendingTotals(ALICE);
+        assertApproxEqAbs(t1.costC, t0.costC + cost, 2, "cost booked to the LP");
+        assertEq(vault.getLp(ALICE).lF, lF, "benchmark not resized");
+        assertGe(t1.feeF, t0.feeF, "benchmark earns the swap's fees too");
+        // Withdraw still works on the new range.
+        (uint256 o0, uint256 o1) = _withdraw(ALICE, sh);
+        assertGt(o0 + o1, 0);
+        assertEq(vault.totalSupply(), 0);
+    }
+
+    /// @dev Spec §2.5 roll option: the curator loses on range A, rolls to range B and wins there. A
+    ///      per-position account opened on B (phase 2) charges B's win alone; the vault's per-LP account
+    ///      nets A's loss first, so it charges less (here: nothing).
+    function test_rebalance_rollGaming_perLpBeatsPerPosition() public {
+        uint256 sh = _deposit(ALICE, 1e20, 1e20);
+        _step(3600, 0);
+        _step(5, -4e20); // big move up: range A takes LVR and IL
+        _step(3 * W, 0);
+        _step(1, 0);
+        (, int24 tick,,) = manager.getSlot0(id);
+        int24 lo = ((tick - 1500) / 10) * 10;
+        int24 hi = ((tick + 1500) / 10) * 10;
+        _rebalance(lo, hi, false, -int256(1e18)); // small swap, roll to range B around the new price
+        // Phase-2 comparison: a hook-accounted position opened on B now, same liquidity.
+        uint128 lB = vault.liquidity();
+        bytes32 salt = bytes32(uint256(11));
+        modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: lo, tickUpper: hi, liquidityDelta: int256(uint256(lB)), salt: salt}),
+            abi.encodePacked(bytes1(0x01), abi.encode(CURATOR, uint16(2000)))
+        );
+        _step(3600, 0);
+        _noise(60, 60); // B wins on fees
+        _step(W, 0);
+        _step(1, 0);
+
+        (, uint256 vaultFee) = _exit(ALICE, sh);
+        uint256 hc0 = manager.balanceOf(CURATOR, currency0.toId());
+        uint256 hc1 = manager.balanceOf(CURATOR, currency1.toId());
+        modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: lo, tickUpper: hi, liquidityDelta: -int256(uint256(lB)), salt: salt}),
+            ""
+        );
+        uint256 perPositionFee = _value(
+            manager.balanceOf(CURATOR, currency0.toId()) - hc0, manager.balanceOf(CURATOR, currency1.toId()) - hc1
+        );
+        assertGt(perPositionFee, 0, "per-position account charges B's win");
+        assertLt(vaultFee, perPositionFee, "per-LP account nets A's loss");
+        assertEq(vaultFee, 0);
     }
 }
