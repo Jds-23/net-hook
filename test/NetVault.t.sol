@@ -7,6 +7,7 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {Position} from "v4-core/src/libraries/Position.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
@@ -153,5 +154,86 @@ contract NetVaultTest is Test, Deployers {
         (uint256 a0, uint256 a1) = _bal(ALICE);
         uint256 got = NetMath.value0(a0 - b0, s, false) + (a1 - b1);
         assertApproxEqRel(got, vA, 1e15, "half the vault"); // live vs P̂ marking, unsynced fees
+    }
+
+    // ---------------------------------------------------------------- 3a-2: accounts vs the hook
+
+    bytes32 constant SALT_H = bytes32(uint256(9));
+
+    /// @dev Deposit `a` into the vault (ALICE) and add the same liquidity on the same range as a direct
+    ///      hook-accounted position, in the same block.
+    function _twin(uint256 a) internal returns (bytes32 pkH) {
+        _deposit(ALICE, a, a);
+        uint128 l = vault.liquidity();
+        modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: int256(uint256(l)), salt: SALT_H}),
+            abi.encodePacked(bytes1(0x01), abi.encode(CURATOR, uint16(2000)))
+        );
+        pkH = Position.calculatePositionKey(address(modifyLiquidityRouter), VLO, VHI, SALT_H);
+    }
+
+    function _assertTwin(bytes32 pkH, uint256 tol) internal view {
+        (int256 vc, int256 vf) = vault.pendingNet(ALICE);
+        (int256 hc, int256 hf) = hook.pendingNet(id, pkH);
+        assertApproxEqAbs(vc, hc, tol, "netC vault == hook");
+        assertApproxEqAbs(vf, hf, tol, "netF vault == hook");
+    }
+
+    function test_account_opensOnDeposit() public {
+        _deposit(ALICE, 1e20, 1e20);
+        NetVault.Lp memory p = vault.getLp(ALICE);
+        assertEq(p.entryTs, block.timestamp);
+        assertGt(p.lF, 0);
+        assertGt(p.x0Dep, 0);
+        assertGt(p.y0Dep, 0);
+        (int256 c, int256 f) = vault.pendingNet(ALICE);
+        assertEq(c, 0);
+        assertEq(f, 0);
+    }
+
+    function test_twin_shortHold() public {
+        bytes32 pkH = _twin(1e20);
+        _noise(5, 30);
+        _step(W, 3e19);
+        _step(1, 0);
+        _assertTwin(pkH, 4);
+    }
+
+    function test_twin_longHold() public {
+        bytes32 pkH = _twin(1e20);
+        _step(3600, 0);
+        _noise(20, 60);
+        _step(W, -5e19);
+        _step(W, 0);
+        _step(1, 0);
+        (int256 vc,) = vault.pendingNet(ALICE);
+        assertTrue(vc != 0);
+        _assertTwin(pkH, 4);
+    }
+
+    /// @dev Differential (spec §4 item 5/6): a one-LP vault books exactly what the hook books for the
+    ///      same liquidity on the same range, under random flow, including vault syncs mid-way.
+    function testFuzz_twin_matchesHook(uint256 seed) public {
+        bytes32 pkH = _twin(1e20);
+        uint256 n = bound(seed % 1000, 3, 15);
+        for (uint256 i; i < n; i++) {
+            seed = uint256(keccak256(abi.encode(seed, i)));
+            int256 amt = int256((seed >> 32) % 2e20) - 1e20;
+            _step(uint32(seed % 1500), amt);
+            if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
+            if ((seed >> 210) % 4 == 0) {
+                // A vault sync mid-way values the fees collected so far at the P̂ of that moment; make
+                // the hook twin crystallise at the same moment (remove 1 unit of L).
+                _deposit(BOB, 1e10, 1e10);
+                modifyLiquidityRouter.modifyLiquidity(
+                    key, ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: -1, salt: SALT_H}), ""
+                );
+            }
+        }
+        _step(1, 0);
+        // BOB's shares are priced at P̂ while his liquidity enters at the live price, which moves ALICE's
+        // part of L by (BOB's fraction ≈ 1e-10) × (P̂ vs live gap): far below 1e-9 of the flows.
+        _assertTwin(pkH, 1e9);
     }
 }
