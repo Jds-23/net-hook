@@ -1,0 +1,24 @@
+{
+  "name": "@net-hook/cli",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "net": "./src/bin.ts"
+  },
+  "scripts": {
+    "net": "node --disable-warning=ExperimentalWarning src/bin.ts",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@net-hook/sdk": "workspace:*",
+    "incur": "0.9.0",
+    "ox": "1.8.19",
+    "viem": "2.58.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "prool": "0.3.0",
+    "vitest": "5.1.1"
+  }
+}

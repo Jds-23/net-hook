@@ -6,7 +6,8 @@
     "gen": "pnpm -F @net-hook/sdk gen",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "check": "biome check ."
+    "check": "biome check .",
+    "net": "pnpm -F @net-hook/cli net"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
