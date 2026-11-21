@@ -1,7 +1,8 @@
-import { parseEther } from 'viem'
+import { erc20Abi, maxUint256, parseEther } from 'viem'
 import { unichainSepolia } from 'viem/chains'
 import { expect, test } from 'vitest'
 import {
+  type DepositStep,
   getDeployment,
   getSqrtPriceAtTick,
   MAX_SQRT_PRICE,
@@ -36,6 +37,45 @@ test('faucet → deposit → withdraw round trip', async () => {
 
   expect((await wait(await lp.withdraw({ vault: d.vault, shares }))).status).toBe('success')
   expect((await client.getLp({ vault: d.vault, lp: lp.account.address })).shares).toBe(0n)
+})
+
+test('deposit reports approval steps, skipping covered allowances', async () => {
+  const amount = parseEther('10')
+  await wait(await lp.mint({ token: d.token0, amount: amount * 2n }))
+  await wait(await lp.mint({ token: d.token1, amount: amount * 2n }))
+  const run = async () => {
+    const steps: DepositStep[] = []
+    await wait(
+      await lp.deposit({ ...tokens, amount0Max: amount, amount1Max: amount, onStep: (s) => steps.push(s) }),
+    )
+    return steps.map((s) => `${s.step}:${s.status}${s.hash ? '+' : ''}`)
+  }
+  expect(await run()).toEqual([
+    'approve0:pending',
+    'approve0:confirmed+',
+    'approve1:pending',
+    'approve1:confirmed+',
+    'deposit:pending',
+    'deposit:pending+',
+  ])
+
+  for (const token of [d.token0, d.token1])
+    await wait(
+      await lp.writeContract({
+        address: token,
+        abi: erc20Abi,
+        functionName: 'approve',
+        args: [d.vault, maxUint256],
+      }),
+    )
+  expect(await run()).toEqual([
+    'approve0:pending',
+    'approve0:skipped',
+    'approve1:pending',
+    'approve1:skipped',
+    'deposit:pending',
+    'deposit:pending+',
+  ])
 })
 
 test('curator rebalances to a new range with a swap', async () => {
