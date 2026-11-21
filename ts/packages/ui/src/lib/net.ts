@@ -1,7 +1,7 @@
 import { getDeployment, netActions } from '@net-hook/sdk'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { erc20Abi, parseUnits, zeroAddress } from 'viem'
+import { type Address, erc20Abi, parseUnits, zeroAddress } from 'viem'
 import { usePublicClient, useReadContracts } from 'wagmi'
 import { useAccount } from './account.tsx'
 import { chain } from './wagmi.ts'
@@ -70,8 +70,8 @@ export function parseAmount(s: string) {
   }
 }
 
-/** The account's allowances of both tokens to the vault. */
-export function useVaultAllowances() {
+/** The account's allowances of both tokens to `spender`. */
+export function useAllowances(spender: Address) {
   const { address } = useAccount()
   return useReadContracts({
     contracts: tokenAddrs.map(
@@ -80,7 +80,7 @@ export function useVaultAllowances() {
           address: token,
           abi: erc20Abi,
           functionName: 'allowance',
-          args: [address ?? zeroAddress, deployment.vault],
+          args: [address ?? zeroAddress, spender],
         }) as const,
     ),
     query: { enabled: !!address, refetchInterval: REFETCH_MS, select: (r) => r.map((x) => x.result) },
