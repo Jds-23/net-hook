@@ -43,6 +43,7 @@ contract NetHookTest is Test, Deployers {
         uint160 flags = uint160(
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG
         ) ^ (0x4444 << 144);
         deployCodeTo("NetHook.sol:NetHook", abi.encode(manager, uint128(1)), address(flags));
         hook = NetHook(address(flags));
@@ -491,6 +492,156 @@ contract NetHookTest is Test, Deployers {
         assertEq(lvrC, FullMath.mulDivRoundingUp(1e19, NetMath.expectedPerL(rate, 300, s), 1 << 128), "curator");
         assertGt(lvrC, 0);
         assertGt(lvrF, 0);
+    }
+
+    // ---------------------------------------------------------------- exit fee (spec §2.5)
+
+    function _claims() internal view returns (uint256 c0, uint256 c1) {
+        c0 = manager.balanceOf(CURATOR, currency0.toId());
+        c1 = manager.balanceOf(CURATOR, currency1.toId());
+    }
+
+    /// @dev Expected (fee, excess, H) for withdrawing lRem now, from public views. Call in the exit block
+    ///      after the meter was touched, so the views match what the exit books.
+    function _expected(uint128 lRem) internal view returns (uint256 fee, int256 excess, int256 h) {
+        uint256 dep;
+        (excess, h, dep) = _excessAndH();
+        NetHook.Account memory a = hook.getAccount(id, _pkC());
+        fee = NetMath.perfFee(
+            excess, h, a.hwmCarry, a.perfBps, lRem, manager.getPositionLiquidity(id, _pkC()), dep / 1e6
+        );
+    }
+
+    function _excessAndH() internal view returns (int256 excess, int256 h, uint256 dep) {
+        (uint256 feeC, uint256 lvrC, uint256 feeF, uint256 lvrF) = hook.pendingTotals(id, _pkC());
+        int256 netF = int256(feeF) - int256(lvrF);
+        excess = int256(feeC) - int256(lvrC) - (netF > 0 ? netF : int256(0));
+        (uint160 s,) = hook.closeState(id);
+        NetHook.Account memory a = hook.getAccount(id, _pkC());
+        dep = NetMath.value0(a.x0Dep, s, true) + a.y0Dep;
+        uint256 v = NetMath.positionValue(manager.getPositionLiquidity(id, _pkC()), CLO, CHI, s);
+        h = int256(v + feeC) - int256(dep);
+    }
+
+    /// @dev Remove lRem, return what the LP received and what the curator got (both token1-valued at P̂).
+    function _remove(uint128 lRem) internal returns (uint256 lpValue, uint256 feeValue) {
+        (uint160 s,) = hook.closeState(id);
+        (uint256 c0, uint256 c1) = _claims();
+        BalanceDelta d = _addCurated(-int256(uint256(lRem)), "");
+        (uint256 c0b, uint256 c1b) = _claims();
+        lpValue = NetMath.value0(uint128(d.amount0()), s, false) + uint128(d.amount1());
+        feeValue = NetMath.value0(c0b - c0, s, false) + (c1b - c1);
+    }
+
+    /// @dev Many back-and-forth swaps inside each block: fees with little net price move.
+    function _noise(uint256 rounds, uint32 dt) internal {
+        for (uint256 i; i < rounds; i++) {
+            _step(dt, 4e19);
+            swap(key, false, -4e19, "");
+        }
+    }
+
+    function test_exit_sameBlock_addRemove_paysZero() public {
+        _buildRate();
+        vm.roll(block.number + 1);
+        _addCurated(1e19, _curatorData(3000));
+        (uint256 lp, uint256 fee) = _remove(1e19);
+        assertEq(fee, 0);
+        assertGt(lp, 0);
+        assertEq(hook.getAccount(id, _pkC()).curator, address(0), "account closed");
+        assertFalse(hook.registered(id, _pkC()));
+    }
+
+    function test_exit_neverInRange_paysZero() public {
+        bytes32 salt = bytes32(uint256(77));
+        modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: 20000, tickUpper: 22000, liquidityDelta: 1e19, salt: salt}),
+            _curatorData(3000)
+        );
+        _step(3600, 0);
+        _noise(20, 30);
+        _step(W, 0);
+        (uint256 c0, uint256 c1) = _claims();
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: 20000, tickUpper: 22000, liquidityDelta: -1e19, salt: salt}), ""
+        );
+        (uint256 c0b, uint256 c1b) = _claims();
+        assertEq(c0b, c0);
+        assertEq(c1b, c1);
+    }
+
+    /// @dev Noise flow, no trend: a concentrated range out-earns the full-range benchmark and beats HODL.
+    function test_exit_win_chargesWithinBounds() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0);
+        _noise(40, 60);
+        _step(W, 0);
+        _step(1, 0); // exit block, meter touched
+        (uint256 want, int256 excess, int256 h) = _expected(1e19);
+        assertGt(excess, 0, "beats benchmark");
+        assertGt(h, 0, "beats HODL");
+        assertGt(want, 0);
+        (uint256 lp, uint256 fee) = _remove(1e19);
+        assertLe(fee, want, "never above the rule");
+        assertApproxEqAbs(fee, want, 3, "split loses only rounding");
+        assertLe(fee * 10_000, 2000 * uint256(h), "fee <= PERF * H");
+        assertGt(lp, 0);
+        assertEq(hook.getAccount(id, _pkC()).curator, address(0));
+    }
+
+    /// @dev One large move held: LVR and IL dominate, H < 0, so nothing is charged.
+    function test_exit_loss_paysZero() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0);
+        _step(5, -6e20); // big move up, held
+        _step(3 * W, 0);
+        _step(1, 0);
+        (uint256 want, int256 excess, int256 h) = _expected(1e19);
+        assertEq(want, 0);
+        assertTrue(excess <= 0 || h <= 0);
+        (, uint256 fee) = _remove(1e19);
+        assertEq(fee, 0);
+    }
+
+    /// @dev Two half withdrawals in one block charge the same as one full withdrawal.
+    function test_exit_partialEqualsFull() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0);
+        _noise(30, 60);
+        _step(W, 0);
+        _step(1, 0);
+        uint256 snap = vm.snapshotState();
+        (, uint256 full) = _remove(1e19);
+        vm.revertToState(snap);
+        (, uint256 half1) = _remove(5e18);
+        NetHook.Account memory a = hook.getAccount(id, _pkC());
+        assertEq(a.curator, CURATOR, "account kept");
+        (, uint256 half2) = _remove(5e18);
+        assertGt(full, 0);
+        assertApproxEqRel(half1 + half2, full, 1e12, "partial == full"); // 1e-6
+    }
+
+    /// @dev Random flow and exit fraction: the hook charges exactly the rule (up to split rounding) and
+    ///      never more than PERF × φ × max(H, 0) or the withdrawn amounts.
+    function testFuzz_exit_rule(uint256 seed, uint128 frac) public {
+        _addCurated(1e19, _curatorData(2500));
+        uint256 n = bound(seed % 1000, 3, 15);
+        for (uint256 i; i < n; i++) {
+            seed = uint256(keccak256(abi.encode(seed, i)));
+            int256 amt = int256((seed >> 32) % 2e20) - 1e20;
+            _step(uint32(seed % 1500), amt);
+            if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
+        }
+        _step(1, 0);
+        uint128 lRem = uint128(bound(frac, 1, 1e19));
+        (uint256 want,, int256 h) = _expected(lRem);
+        (uint256 lp, uint256 fee) = _remove(lRem);
+        assertLe(fee, want);
+        if (want > 0) assertApproxEqAbs(fee, want, 3);
+        if (h <= 0) assertEq(fee, 0);
+        else assertLe(fee * 10_000 * 1e19, 2500 * uint256(h) * lRem + 1e19 * 10_000);
+        assertGt(lp, 0); // settlement: PoolManager reverts unless hook delta == claims minted
     }
 
     function _swapGas(bool zfo) internal returns (uint256 used) {

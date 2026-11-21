@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LvrMath} from "./LvrMath.sol";
 
 /// @title NetMath
@@ -78,5 +79,43 @@ library NetMath {
         uint256 x = uint256(rateX32) * secs; // < 2^96 · 2^32
         if (x == 0) return 0;
         return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(x, LvrMath.K_X128, 1 << 32), sX96, Q96);
+    }
+
+    /// @notice Token1 value at √P̂ of liquidity `l` on [lo, hi), rounded down (H rounds LP-favouring).
+    function positionValue(uint128 l, int24 lo, int24 hi, uint160 sX96) internal pure returns (uint256) {
+        uint160 sLo = TickMath.getSqrtPriceAtTick(lo);
+        uint160 sHi = TickMath.getSqrtPriceAtTick(hi);
+        uint256 a0;
+        uint256 a1;
+        if (sX96 <= sLo) {
+            a0 = SqrtPriceMath.getAmount0Delta(sLo, sHi, l, false);
+        } else if (sX96 < sHi) {
+            a0 = SqrtPriceMath.getAmount0Delta(sX96, sHi, l, false);
+            a1 = SqrtPriceMath.getAmount1Delta(sLo, sX96, l, false);
+        } else {
+            a1 = SqrtPriceMath.getAmount1Delta(sLo, sHi, l, false);
+        }
+        return value0(a0, sX96, false) + a1;
+    }
+
+    /// @notice Performance fee for withdrawing `lRem` of `lBefore` (spec §2.5), token1, rounded down.
+    /// @param excess net_c − max(net_f, 0) for the whole account
+    /// @param h P&L vs HODL for the whole account
+    /// @param carry negative excess carried forward (≥ 0)
+    /// @param dust H at or below this pays 0
+    /// @return fee PERF · min(φ·E', φ·H) if H > dust and E' > 0, else 0
+    function perfFee(
+        int256 excess,
+        int256 h,
+        uint256 carry,
+        uint16 perfBps,
+        uint128 lRem,
+        uint128 lBefore,
+        uint256 dust
+    ) internal pure returns (uint256 fee) {
+        int256 e = excess - int256(carry);
+        if (e <= 0 || h <= 0 || uint256(h) <= dust) return 0;
+        uint256 m = uint256(e) < uint256(h) ? uint256(e) : uint256(h);
+        fee = FullMath.mulDiv(FullMath.mulDiv(m, lRem, lBefore), perfBps, 10_000);
     }
 }
