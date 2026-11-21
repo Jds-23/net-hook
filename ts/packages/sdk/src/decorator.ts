@@ -1,4 +1,5 @@
 import type { Client } from 'viem'
+import * as events from './actions/events.ts'
 import * as hook from './actions/hook.ts'
 import * as vault from './actions/vault.ts'
 import * as writes from './actions/writes.ts'
@@ -22,6 +23,8 @@ export function netActions() {
     getPendingTotals: ((p) => vault.getPendingTotals(client, p)) as Bind<typeof vault.getPendingTotals>,
     getPendingNet: ((p) => vault.getPendingNet(client, p)) as Bind<typeof vault.getPendingNet>,
     previewExitFee: ((p) => vault.previewExitFee(client, p)) as Bind<typeof vault.previewExitFee>,
+    getHistory: ((p) => events.getHistory(client, p)) as Bind<typeof events.getHistory>,
+    watchEvents: ((p) => events.watchEvents(client, p)) as Bind<typeof events.watchEvents>,
   })
 }
 

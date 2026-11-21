@@ -33,6 +33,9 @@ test('faucet → deposit → lp → withdraw --all', async () => {
   expect(lp.out.shares).toBe(dep.out.shares)
   expect(lp.out.exitFee).toBe('0')
 
+  const h = await net('history', '--lp', LP, '--blocks', '20')
+  expect(h.out.events.map((e: { event: string }) => e.event)).toEqual(['Deposited'])
+
   const w = await net('withdraw', '--all')
   expect(w.out.status).toBe('success')
   expect((await net('lp', LP)).out.shares).toBe('0')

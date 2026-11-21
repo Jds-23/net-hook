@@ -1,4 +1,5 @@
 import { Cli } from 'incur'
+import { registerEvents } from './commands/events.ts'
 import { registerReads } from './commands/read.ts'
 import { registerWrites } from './commands/write.ts'
 import { globals } from './context.ts'
@@ -13,5 +14,6 @@ export type NetCli = typeof cli
 
 registerReads(cli)
 registerWrites(cli)
+registerEvents(cli)
 
 export default cli
