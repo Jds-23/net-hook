@@ -11,13 +11,20 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 | 3a | `NetVault`: per-LP accounts (benchmark, HODL cap, HWM per LP), exit fee on redemption, curator rebalance with swap cost booked at P̂ (2.5) | done, tested (branch `feat/phase-3-vault`) |
 | 3b | Curator range cap (2.7), griefed-bitmap gas bound (4.9) | done, tested (branch `feat/phase-3b-cap`) |
 | 3c | Invariant run (4.10, 4.8) | done (same branch) |
-| 3d | Unichain Sepolia deploy, demo | todo |
+| 3d | Unichain Sepolia deploy script (fork dry run passes) | script done, not broadcast |
+| 3e | Demo | todo |
 
 ## Run
 ```
 forge test                                              # needs ../.venv/bin/python for the ffi oracle
 forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the hook frames
+forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org            # fork dry run
+forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org --broadcast --account <keystore>
 ```
+`Deploy.s.sol` mines the hook address (CREATE2 factory), deploys two mock tokens, test routers, a 5bp Net
+pool with background liquidity and a `NetVault` (broadcaster = curator) with a first deposit. Env:
+`POOL_MANAGER` (default Unichain Sepolia `0x00B036B58a818B1BC34d502D3fE730Db729e62AC`), `MIN_REGISTER_L`
+(default 1e15).
 
 ## Tests
 - `LvrMath.t.sol`: increment vs a Python big-int + 80-digit Decimal oracle (`script/ref/lvr_ref.py`) via ffi;
