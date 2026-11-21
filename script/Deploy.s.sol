@@ -22,7 +22,7 @@ import {NetVault} from "../src/NetVault.sol";
 ///         first deposit. The broadcaster is the curator.
 /// @dev Dry run:  forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org
 ///      Deploy:   forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org --broadcast \
-///                  --private-key $PK   (or --account <keystore>)
+///                  --browser --sender <wallet address> --slow   (browser wallet; 17 transactions)
 ///      Env: POOL_MANAGER (default Unichain Sepolia v4 PoolManager), MIN_REGISTER_L (default 1e15).
 contract Deploy is Script {
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;

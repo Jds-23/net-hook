@@ -19,8 +19,12 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 forge test                                              # needs ../.venv/bin/python for the ffi oracle
 forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the hook frames
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org            # fork dry run
-forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org --broadcast --account <keystore>
+forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org \
+  --broadcast --browser --sender <wallet address> --slow                         # browser wallet
 ```
+With `--browser` forge serves a signing page on localhost:9545 and asks the wallet to confirm each of the
+17 transactions in order (`--slow` waits for each receipt). `--sender` must be the connected wallet, so
+the simulation mints to it and makes it the vault's curator.
 `Deploy.s.sol` mines the hook address (CREATE2 factory), deploys two mock tokens, test routers, a 5bp Net
 pool with background liquidity and a `NetVault` (broadcaster = curator) with a first deposit. Env:
 `POOL_MANAGER` (default Unichain Sepolia `0x00B036B58a818B1BC34d502D3fE730Db729e62AC`), `MIN_REGISTER_L`
