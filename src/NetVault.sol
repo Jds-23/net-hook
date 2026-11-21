@@ -15,7 +15,7 @@ import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {Currency} from "v4-core/src/types/Currency.sol";
-import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {LiquidityAmounts} from "v4-periphery/src/libraries/LiquidityAmounts.sol";
 
 import {NetHook} from "./NetHook.sol";
@@ -47,10 +47,12 @@ contract NetVault is ERC20, IUnlockCallback {
 
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
+    event Rebalanced(int24 tickLower, int24 tickUpper, uint256 cost);
     event ExitFee(address indexed lp, uint256 fee0, uint256 fee1, int256 excess, int256 hodlPnl);
 
     uint8 internal constant DEPOSIT = 0;
     uint8 internal constant WITHDRAW = 1;
+    uint8 internal constant REBALANCE = 2;
     bytes internal constant REGISTER = hex"01"; // meter-only registration
     uint256 internal constant Q64 = 1 << 64;
     uint256 internal constant H_DUST_DIV = 1_000_000; // as the hook: H_DUST = deposited value / 1e6
@@ -156,6 +158,14 @@ contract NetVault is ERC20, IUnlockCallback {
         );
     }
 
+    /// @notice Curator: move the vault to [lo, hi), optionally swapping idle tokens through the pool on the
+    ///         way. The swap's cost at P̂ (value paid − value received, if positive) is charged to the
+    ///         curator side of every LP (spec §2.5); ℓ_f is not resized.
+    function rebalance(int24 lo, int24 hi, SwapParams calldata swap) external returns (uint256 cost) {
+        if (msg.sender != curator) revert NotCurator();
+        cost = abi.decode(poolManager.unlock(abi.encode(REBALANCE, abi.encode(lo, hi, swap))), (uint256));
+    }
+
     function unlockCallback(bytes calldata data) external returns (bytes memory) {
         if (msg.sender != address(poolManager)) revert NotPoolManager();
         (uint8 action, bytes memory args) = abi.decode(data, (uint8, bytes));
@@ -164,6 +174,10 @@ contract NetVault is ERC20, IUnlockCallback {
             (address lp, uint256 a0, uint256 a1, uint256 minShares) =
                 abi.decode(args, (address, uint256, uint256, uint256));
             return abi.encode(_deposit(lp, a0, a1, minShares));
+        }
+        if (action == REBALANCE) {
+            (int24 lo, int24 hi, SwapParams memory sp) = abi.decode(args, (int24, int24, SwapParams));
+            return abi.encode(_rebalance(lo, hi, sp));
         }
         (address lp_, uint256 shares, address to) = abi.decode(args, (address, uint256, address));
         (uint256 o0, uint256 o1) = _withdraw(lp_, shares, to);
@@ -453,9 +467,55 @@ contract NetVault is ERC20, IUnlockCallback {
         // Principal paid in = −(callerDelta − fees). Fees are 0 here (just poked); any are kept as idle.
         x0 = uint256(-int256(d.amount0() - f.amount0()));
         y0 = uint256(-int256(d.amount1() - f.amount1()));
+        if (from == address(this)) {
+            idle0 -= x0;
+            idle1 -= y0;
+        }
         _pay(c0, from, x0);
         _pay(c1, from, y0);
         _takeToIdle(f);
+    }
+
+    function _rebalance(int24 lo, int24 hi, SwapParams memory sp) internal returns (uint256 cost) {
+        uint128 l = liquidity();
+        if (l > 0) {
+            (BalanceDelta d,) = _modify(-int256(uint256(l)));
+            _takeToIdle(d);
+        }
+        if (sp.amountSpecified != 0) cost = _swap(sp);
+        tickLower = lo;
+        tickUpper = hi;
+        if (idle0 > 0 || idle1 > 0) _addLiquidity(address(this), idle0, idle1);
+        if (cost > 0) {
+            unchecked {
+                idx.cost += FullMath.mulDivRoundingUp(cost, FixedPoint128.Q128, totalSupply);
+            }
+        }
+        emit Rebalanced(lo, hi, cost);
+    }
+
+    /// @dev Swap idle tokens through the pool; return the cost at P̂ (0 if the swap gained at P̂).
+    function _swap(SwapParams memory sp) internal returns (uint256 cost) {
+        BalanceDelta d = poolManager.swap(_key(), sp, "");
+        uint160 s = _sHat();
+        uint256 paid;
+        uint256 recv;
+        if (d.amount0() < 0) {
+            uint256 a = uint256(-int256(d.amount0()));
+            idle0 -= a;
+            _pay(c0, address(this), a);
+            paid = NetMath.value0(a, s, true);
+        }
+        if (d.amount1() < 0) {
+            uint256 a = uint256(-int256(d.amount1()));
+            idle1 -= a;
+            _pay(c1, address(this), a);
+            paid += a;
+        }
+        if (d.amount0() > 0) recv = NetMath.value0(uint256(int256(d.amount0())), s, false);
+        if (d.amount1() > 0) recv += uint256(int256(d.amount1()));
+        _takeToIdle(d);
+        if (paid > recv) cost = paid - recv;
     }
 
     function _withdraw(address lp, uint256 shares, address to) internal returns (uint256 out0, uint256 out1) {
