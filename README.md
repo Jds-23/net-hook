@@ -8,7 +8,8 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 |---|---|---|
 | 1 | Meter: window-mean accumulator, `_touch`/`_close` (2.3), registered ticks + `lvrGrowthInside` (2.4, 2.7), `LvrMath` (2.1) | done, tested |
 | 2 | Benchmark index Φ_G, exit stub, short-hold rule, hurdle + HODL cap, exit fee via `afterRemoveLiquidityReturnDelta` (2.4–2.6) | done, tested (branch `feat/phase-2-exit-fee`) |
-| 3 | Per-account vault accounting, curator range cap, invariant runs, Unichain Sepolia deploy, demo | todo |
+| 3a | `NetVault`: per-LP accounts (benchmark, HODL cap, HWM per LP), exit fee on redemption, curator rebalance with swap cost booked at P̂ (2.5) | done, tested (branch `feat/phase-3-vault`) |
+| 3b+ | Curator range cap, invariant runs, Unichain Sepolia deploy, demo | todo |
 
 ## Run
 ```
@@ -22,6 +23,13 @@ forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the
 - `NetMath.t.sol`: Φ_G fee increment rounds up and saturates instead of reverting; exit stub vs an 80-digit
   Decimal oracle (`script/ref/stub_ref.py`) via ffi, never below exact, within 1e-12 plus √P rounding;
   τ = 0 / W − 1, partial vs rate branch; expected-LVR booking.
+- `NetVault.t.sol` (phase 3a): meter-only registration (no hook account), round trip, non-transferable
+  shares, fees collected to idle, pro-rata shares; **differential fuzz**: a one-LP vault books the same
+  net_c / net_f as a hook-accounted twin position (same L, range, flow, checkpoints); exit fee equals the
+  twin's; same-block, never-in-range and loss pay 0; partial == full; a late entrant is charged on its own
+  H; fuzzed rule bounds with two LPs; rebalance books the swap cost exactly, re-registers ranges and keeps
+  ℓ_f; roll-gaming: a per-position account on the new range charges its win, the vault's per-LP account
+  nets the earlier loss and charges 0.
 - `NetHook.t.sol` (phase 2): Φ_G + Λ_G equals feeGrowthGlobal1 exactly with token1-only fees, and tracks a
   real full-range position; account opening, PERF cap, deposit checkpoints; curator net equals the fees v4
   actually pays; stub wiring in and out of range; short-hold switch at MIN_HOLD − 1 / MIN_HOLD and
@@ -41,6 +49,9 @@ forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the
 | beforeSwap, window close, steady state | 54,954 (once per 10 min per pool; phase 1: 35,405, +Φ_G: 2 `extsload` + 3 SSTOREs) |
 | beforeSwap, very first window close of a pool | 126,581 (one-time: storage goes from zero to nonzero) |
 
+Vault, whole transaction (test gas report, includes the PoolManager and hook frames): deposit ≈ 573k,
+withdraw ≈ 529k, rebalance with swap ≈ 791k (median). Sizes: NetHook 21.8 KB, NetVault 23.0 KB.
+
 ## Deviations from the spec
 - `afterInitialize` seeds `cum` with the initial tick from the window start. The spec's `cum = 0` would drag
   the first window mean toward tick 0.
@@ -48,15 +59,26 @@ forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the
 - Registration is opt-in via `hookData = 0x01` on add; per-curator range cap not enforced yet.
 - `secondsGlobal` counts closed windows, including untouched ones.
 - Phase 2 accounts are per v4 position (key = owner, range, salt), opened by register hookData
-  `0x01 ++ abi.encode(curator, perfBps)` on a fresh position only. Phase 3 moves them to vault accounts.
+  `0x01 ++ abi.encode(curator, perfBps)` on a fresh position only. They remain for direct curated
+  positions; pooled LPs use `NetVault`.
+- `NetVault` does the per-LP accounting itself (the hook stays meter + Φ_G + views; the vault's position is
+  registered meter-only), so the fee is paid on redemption in ERC20s rather than through the hook delta.
+  The trust anchor is the vault's fixed code; there is no factory/registry yet.
+- Vault shares are priced at P̂ while liquidity enters at the live price. When the two differ, a depositor
+  gains or loses that gap against existing LPs (≈ 1e-6 relative in tests). Not yet guarded.
+- Vault curator side is booked by per-share indices at each vault action; token0 fees are valued at the
+  P̂ of the sync that collects them (the hook values them at its own checkpoints).
+- Rebalance cost = value paid − value received in the curator's swap, at P̂, if positive (gains are not
+  credited). It lowers the curator's fee but is a real LP loss; there is no cost cap.
+- Vault shares are non-transferable (a transfer would move H and HWM between accounts).
 - Accounts keep fees and LVR apart (`accFeeC`, `accLvrC`, `accFeeF`, `accLvrF`) and crystallise them whenever
   liquidity changes, since the short-hold rule replaces only the LVR part. The spec has a single `accruedF`.
 - Short-hold curator seconds = closed-window seconds inside since entry + the open span (τ + W/2) if in
   range, capped at the hold. The spec's closed-window seconds alone book 0 for a JIT inside one window.
   A short-hold exit books rate × seconds on the current liquidity, so adding during the hold over-books
   (LP-favouring).
-- `hwmCarry` is scaled on partial exits but never set: phase 2 crystallises only on exit, and the
-  remaining (1 − φ) keeps its un-reset accruals. Periodic crystallisation (phase 3) will set it.
+- `hwmCarry` is scaled on partial exits but never set (hook and vault): fees crystallise only on exit, and
+  the remaining (1 − φ) keeps its un-reset accruals. Periodic crystallisation would set it.
 - The exit crystallises in `beforeRemoveLiquidity`: removing a position's last liquidity clears its ticks
   in v4, so `feeGrowthInside` read in `afterRemoveLiquidity` is meaningless.
 - The fee (token1 value) is split pro rata over the withdrawn amounts and paid as ERC6909 claims.
