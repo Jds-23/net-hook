@@ -38,6 +38,8 @@ Unichain Sepolia (chain 1301), 2026-11-21, `script/Deploy.s.sol`, curator / depl
 | Contract | Address |
 |---|---|
 | PoolManager (Uniswap) | `0x00B036B58a818B1BC34d502D3fE730Db729e62AC` |
+| V4Quoter (Uniswap) | `0x56dcd40a3f2d466f48e7f48bdbe5cc9b92ae4472` |
+| StateView (Uniswap) | `0xc199f1072a74d4e905aba1a84d9a45e2546b6222` |
 | NetHook (`minRegisterLiquidity` 1e15) | `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81` |
 | token0 (NTB, mock) | `0x2cEF51aFEF3DCEbBb14f1a19Ab0a5d8416bEa67f` |
 | token1 (NTA, mock) | `0xC810A6Ee786c4afC611cb09a10D751c9b0943714` |
