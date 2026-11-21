@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { erc20Abi, parseUnits, zeroAddress } from 'viem'
 import { useConnection, usePublicClient, useReadContracts, useWalletClient } from 'wagmi'
+import { useAccount } from './account.tsx'
 import { chain } from './wagmi.ts'
 
 export const deployment = getDeployment(chain.id)
@@ -43,7 +44,7 @@ export function useTokenSymbols() {
 }
 
 export function useTokenBalances() {
-  const { address } = useConnection()
+  const { address } = useAccount()
   return useReadContracts({
     contracts: tokenAddrs.map(
       (token) =>

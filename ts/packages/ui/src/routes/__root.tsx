@@ -1,7 +1,7 @@
 import { createRootRoute, Link, Outlet, useRouterState } from '@tanstack/react-router'
 import { Menu } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { ConnectButton } from '@/components/Connect.tsx'
+import { AccountFooter } from '@/components/Connect.tsx'
 import { ThemeSwitch } from '@/components/ThemeSwitch.tsx'
 import { Button } from '@/components/ui/button.tsx'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet.tsx'
@@ -77,7 +77,7 @@ function Sidebar({ scheme, setScheme }: { scheme: ColorScheme; setScheme: (v: Co
         ))}
       </nav>
       <div className="mt-auto">
-        <ConnectButton />
+        <AccountFooter />
       </div>
     </div>
   )

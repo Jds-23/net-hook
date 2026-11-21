@@ -1,13 +1,13 @@
 import { useMutation } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
-import { useConnection } from 'wagmi'
 import { WriteGate } from '@/components/Connect.tsx'
 import { Details, Row } from '@/components/Details.tsx'
 import { Screen } from '@/components/Screen.tsx'
 import { TokenAmountInput } from '@/components/TokenAmountInput.tsx'
 import { TxSteps, useSteps } from '@/components/TxSteps.tsx'
 import { Button } from '@/components/ui/button.tsx'
+import { useAccount } from '@/lib/account.tsx'
 import { errorMessage, tokens } from '@/lib/format.ts'
 import {
   deployment,
@@ -26,7 +26,7 @@ function Withdraw() {
   const client = usePublicNet()
   const wallet = useWalletNet()
   const invalidate = useInvalidateNet()
-  const { address } = useConnection()
+  const { address } = useAccount()
   const [, s1] = useTokenSymbols()
   const [value, setValue] = useState('')
   const shares = parseAmount(value)
