@@ -11,7 +11,7 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 | 3a | `NetVault`: per-LP accounts (benchmark, HODL cap, HWM per LP), exit fee on redemption, curator rebalance with swap cost booked at P̂ (2.5) | done, tested (branch `feat/phase-3-vault`) |
 | 3b | Curator range cap (2.7), griefed-bitmap gas bound (4.9) | done, tested (branch `feat/phase-3b-cap`) |
 | 3c | Invariant run (4.10, 4.8) | done (same branch) |
-| 3d | Unichain Sepolia deploy script (fork dry run passes) | script done, not broadcast |
+| 3d | Unichain Sepolia deploy | deployed 2026-11-21 (see Deployments) |
 | 3e | Demo | todo |
 
 ## Run
@@ -29,6 +29,23 @@ the simulation mints to it and makes it the vault's curator.
 pool with background liquidity and a `NetVault` (broadcaster = curator) with a first deposit. Env:
 `POOL_MANAGER` (default Unichain Sepolia `0x00B036B58a818B1BC34d502D3fE730Db729e62AC`), `MIN_REGISTER_L`
 (default 1e15).
+
+## Deployments
+Unichain Sepolia (chain 1301), 2026-11-21, `script/Deploy.s.sol`, curator / deployer
+`0x92FF938f4f2724bC09bb7f72610d8789e324cE44`.
+
+| Contract | Address |
+|---|---|
+| PoolManager (Uniswap) | `0x00B036B58a818B1BC34d502D3fE730Db729e62AC` |
+| NetHook (`minRegisterLiquidity` 1e15) | `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81` |
+| token0 (NTB, mock) | `0x2cEF51aFEF3DCEbBb14f1a19Ab0a5d8416bEa67f` |
+| token1 (NTA, mock) | `0xC810A6Ee786c4afC611cb09a10D751c9b0943714` |
+| PoolModifyLiquidityTest | `0x743DFcC84c500D15d4299011486F1d04f4785D44` |
+| PoolSwapTest | `0x17F0648dECb48b3ACc509211c8C1e5f72De788b1` |
+| NetVault (±2000 ticks, PERF 20%) | `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197` |
+
+Pool: 5bp, tick spacing 10, id `0xfacff2b2db4bec4521fae499c8d5122db43721d588371b74c8fb70e72e74251b`,
+background liquidity 1e21 on ±60000; vault holds 1.05e21 L, registered with the meter.
 
 ## Tests
 - `LvrMath.t.sol`: increment vs a Python big-int + 80-digit Decimal oracle (`script/ref/lvr_ref.py`) via ffi;
