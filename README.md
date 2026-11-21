@@ -10,7 +10,8 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 | 2 | Benchmark index Φ_G, exit stub, short-hold rule, hurdle + HODL cap, exit fee via `afterRemoveLiquidityReturnDelta` (2.4–2.6) | done, tested (branch `feat/phase-2-exit-fee`) |
 | 3a | `NetVault`: per-LP accounts (benchmark, HODL cap, HWM per LP), exit fee on redemption, curator rebalance with swap cost booked at P̂ (2.5) | done, tested (branch `feat/phase-3-vault`) |
 | 3b | Curator range cap (2.7), griefed-bitmap gas bound (4.9) | done, tested (branch `feat/phase-3b-cap`) |
-| 3c+ | Invariant runs, Unichain Sepolia deploy, demo | todo |
+| 3c | Invariant run (4.10, 4.8) | done (same branch) |
+| 3d | Unichain Sepolia deploy, demo | todo |
 
 ## Run
 ```
@@ -24,6 +25,14 @@ forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the
 - `NetMath.t.sol`: Φ_G fee increment rounds up and saturates instead of reverting; exit stub vs an 80-digit
   Decimal oracle (`script/ref/stub_ref.py`) via ffi, never below exact, within 1e-12 plus √P rounding;
   τ = 0 / W − 1, partial vs rate branch; expected-LVR booking.
+- `NetInvariant.t.sol` (phase 3c): handler-driven invariant run over swaps, noise flow, time jumps, curated
+  adds/removes on three hook accounts, vault deposits/withdrawals by two LPs and curator rebalances.
+  Invariants: Σ fees taken ≤ Σ PERF·φ·max(0, H) at each exit; no swap reverts inside the hook; meter
+  first-touch state consistent; vault solvent (idle ≤ balances, shares sum); no account or registration
+  without liquidity. 256 runs × 100 depth (25,600 calls) clean; a fixed handler sequence proves the fee
+  path is reached on both the hook and the vault.
+- `NetHook.t.sol` (phase 3b): range cap per registrant, slot freed by the last removal; griefed-bitmap
+  window close, gas per crossing.
 - `NetVault.t.sol` (phase 3a): meter-only registration (no hook account), round trip, non-transferable
   shares, fees collected to idle, pro-rata shares; **differential fuzz**: a one-LP vault books the same
   net_c / net_f as a hook-accounted twin position (same L, range, flow, checkpoints); exit fee equals the
