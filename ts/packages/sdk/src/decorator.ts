@@ -1,0 +1,25 @@
+import type { Client } from 'viem'
+import * as hook from './actions/hook.ts'
+import * as vault from './actions/vault.ts'
+
+type Bind<fn> = fn extends (client: Client, ...args: infer rest) => infer r ? (...args: rest) => r : never
+
+export function netActions() {
+  return (client: Client) => ({
+    getMeter: ((p) => hook.getMeter(client, p)) as Bind<typeof hook.getMeter>,
+    getMeanTick: ((p) => hook.getMeanTick(client, p)) as Bind<typeof hook.getMeanTick>,
+    getPhiG: ((p) => hook.getPhiG(client, p)) as Bind<typeof hook.getPhiG>,
+    getCloseState: ((p) => hook.getCloseState(client, p)) as Bind<typeof hook.getCloseState>,
+    getGrowth: ((p) => hook.getGrowth(client, p)) as Bind<typeof hook.getGrowth>,
+    getAccount: ((p) => hook.getAccount(client, p)) as Bind<typeof hook.getAccount>,
+    isRegistered: ((p) => hook.isRegistered(client, p)) as Bind<typeof hook.isRegistered>,
+    getPositionPendingNet: ((p) => hook.getPositionPendingNet(client, p)) as Bind<
+      typeof hook.getPositionPendingNet
+    >,
+    getVault: ((p) => vault.getVault(client, p)) as Bind<typeof vault.getVault>,
+    getLp: ((p) => vault.getLp(client, p)) as Bind<typeof vault.getLp>,
+    getPendingTotals: ((p) => vault.getPendingTotals(client, p)) as Bind<typeof vault.getPendingTotals>,
+    getPendingNet: ((p) => vault.getPendingNet(client, p)) as Bind<typeof vault.getPendingNet>,
+    previewExitFee: ((p) => vault.previewExitFee(client, p)) as Bind<typeof vault.previewExitFee>,
+  })
+}
