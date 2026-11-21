@@ -29,4 +29,17 @@ library NetMath {
             inc = b + dFG1X128;
         }
     }
+
+    /// @notice Token1 value of `x` token0 at P̂ = s²/2^192.
+    function value0(uint256 x, uint160 sX96, bool roundUp) internal pure returns (uint256) {
+        if (roundUp) return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(x, sX96, Q96), sX96, Q96);
+        return FullMath.mulDiv(FullMath.mulDiv(x, sX96, Q96), sX96, Q96);
+    }
+
+    /// @notice Full-range liquidity worth `v` token1 at √P̂ = s/2^96: ℓ = v/(2√P̂), rounded up
+    ///         (a bigger benchmark is the LP-favouring direction for the hurdle).
+    function fullRangeLiquidity(uint256 v, uint160 sX96) internal pure returns (uint128) {
+        uint256 l = FullMath.mulDivRoundingUp(v, Q96, 2 * uint256(sX96));
+        return l > type(uint128).max ? type(uint128).max : uint128(l);
+    }
 }

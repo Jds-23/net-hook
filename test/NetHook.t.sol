@@ -11,6 +11,8 @@ import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
+import {CurrencyLibrary, Currency} from "v4-core/src/types/Currency.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {LvrMath} from "../src/libraries/LvrMath.sol";
@@ -19,6 +21,7 @@ import {NetMath} from "../src/libraries/NetMath.sol";
 contract NetHookTest is Test, Deployers {
     using PoolIdLibrary for PoolKey;
     using StateLibrary for *;
+    using CurrencyLibrary for Currency;
 
     NetHook hook;
     PoolId id;
@@ -280,6 +283,103 @@ contract NetHookTest is Test, Deployers {
         assertEq(_phiPlusLvr(), NetMath.phiFeeIncrement(fg0L, fg1L, s0));
         assertGt(fg0L, 0);
         assertGt(fg1L, 0);
+    }
+
+    // ---------------------------------------------------------------- accounts (spec §2.5)
+
+    address constant CURATOR = address(0xC0FFEE);
+    bytes32 constant SALT_C = bytes32(uint256(7));
+    int24 constant CLO = -2000;
+    int24 constant CHI = 2000;
+
+    function _curatorData(uint16 perf) internal pure returns (bytes memory) {
+        return abi.encodePacked(bytes1(0x01), abi.encode(CURATOR, perf));
+    }
+
+    function _addCurated(int256 l, bytes memory data) internal returns (BalanceDelta d) {
+        d = modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: CLO, tickUpper: CHI, liquidityDelta: l, salt: SALT_C}), data
+        );
+    }
+
+    function _pkC() internal view returns (bytes32) {
+        return Position.calculatePositionKey(address(modifyLiquidityRouter), CLO, CHI, SALT_C);
+    }
+
+    function test_account_opensWithCurator() public {
+        _step(3, 2e19);
+        uint256 b0 = currency0.balanceOfSelf();
+        uint256 b1 = currency1.balanceOfSelf();
+        _addCurated(1e19, _curatorData(2000));
+        uint256 paid0 = b0 - currency0.balanceOfSelf();
+        uint256 paid1 = b1 - currency1.balanceOfSelf();
+
+        NetHook.Account memory a = hook.getAccount(id, _pkC());
+        assertEq(a.curator, CURATOR);
+        assertEq(a.perfBps, 2000);
+        assertEq(a.entryTs, block.timestamp);
+        assertEq(a.tickLower, CLO);
+        assertEq(a.tickUpper, CHI);
+        assertEq(a.x0Dep, paid0);
+        assertEq(a.y0Dep, paid1);
+        (uint160 s,) = hook.closeState(id);
+        assertEq(a.lF, NetMath.fullRangeLiquidity(NetMath.value0(paid0, s, true) + paid1, s));
+        (int256 netC, int256 netF) = hook.pendingNet(id, _pkC());
+        assertEq(netC, 0);
+        assertEq(netF, 0);
+    }
+
+    function test_account_perfCap() public {
+        vm.expectRevert();
+        _addCurated(1e19, _curatorData(3001));
+        _addCurated(1e19, _curatorData(3000));
+        assertEq(hook.getAccount(id, _pkC()).perfBps, 3000);
+    }
+
+    function test_account_none_withoutCuratorOrOnOldPosition() public {
+        // setUp's registered position used hookData 0x01 only: meter, no account.
+        bytes32 pk = Position.calculatePositionKey(address(modifyLiquidityRouter), LO, HI, 0);
+        assertEq(hook.getAccount(id, pk).curator, address(0));
+        // A position with liquidity before registration gets no account (no entry snapshot).
+        _addCurated(1e19, "");
+        _addCurated(1e19, _curatorData(2000));
+        assertTrue(hook.registered(id, _pkC()));
+        assertEq(hook.getAccount(id, _pkC()).curator, address(0));
+    }
+
+    /// @dev Within one window (no LVR booked) the curator's net equals the fees v4 pays it, valued at P̂.
+    function test_pendingNet_feesMatchCollected() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(5, 3e19);
+        swap(key, false, -5e19, "");
+        (int256 netC, int256 netF) = hook.pendingNet(id, _pkC());
+        // Zero-delta poke collects the fees (remove path; the account is untouched in 2b).
+        BalanceDelta d = _addCurated(0, "");
+        (uint160 s,) = hook.closeState(id);
+        uint256 collected = NetMath.value0(uint128(d.amount0()), s, false) + uint128(d.amount1());
+        assertApproxEqAbs(uint256(netC), collected, 2, "netC == collected fees");
+        assertGt(netC, 0);
+        assertGt(netF, 0, "benchmark earns fees too");
+    }
+
+    /// @dev A second deposit crystallises the first segment: pending net is unchanged (up to rounding).
+    function test_deposit_checkpointKeepsNet() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(5, 3e19);
+        _step(W, -4e19); // closes a window: LVR booked
+        _step(W, 2e19);
+        (int256 c0, int256 f0) = hook.pendingNet(id, _pkC());
+        NetHook.Account memory a0 = hook.getAccount(id, _pkC());
+        vm.roll(block.number + 1);
+        _addCurated(2e19, "");
+        (int256 c1, int256 f1) = hook.pendingNet(id, _pkC());
+        NetHook.Account memory a1 = hook.getAccount(id, _pkC());
+        assertApproxEqAbs(c1, c0, 2, "netC");
+        assertApproxEqAbs(f1, f0, 2, "netF");
+        assertGt(a1.lF, a0.lF);
+        assertGt(a1.x0Dep + a1.y0Dep, a0.x0Dep + a0.y0Dep);
+        assertGt(a1.accLvrC, 0, "realised LVR crystallised");
+        assertEq(a1.entryTs, a0.entryTs, "entry kept");
     }
 
     function _swapGas(bool zfo) internal returns (uint256 used) {
