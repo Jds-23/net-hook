@@ -1,8 +1,8 @@
-import { getDeployment, netActions, netWalletActions } from '@net-hook/sdk'
+import { getDeployment, netActions } from '@net-hook/sdk'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { erc20Abi, parseUnits, zeroAddress } from 'viem'
-import { useConnection, usePublicClient, useReadContracts, useWalletClient } from 'wagmi'
+import { usePublicClient, useReadContracts } from 'wagmi'
 import { useAccount } from './account.tsx'
 import { chain } from './wagmi.ts'
 
@@ -15,14 +15,6 @@ export function usePublicNet() {
   return useMemo(() => client.extend(netActions()), [client])
 }
 
-/** Wallet client with Net write actions, only when connected to the deployment chain. */
-export function useWalletNet() {
-  const { chainId, status } = useConnection()
-  const { data } = useWalletClient({ chainId: chain.id })
-  const ready = status === 'connected' && chainId === chain.id && !!data
-  return useMemo(() => (ready && data ? data.extend(netWalletActions()) : undefined), [ready, data])
-}
-
 /** Read hook for Net data: polled, keyed under `net` so writes can invalidate everything. */
 export function useNetQuery<T>(key: readonly unknown[], fn: () => Promise<T>, enabled = true) {
   return useQuery({ queryKey: ['net', ...key], queryFn: fn, refetchInterval: REFETCH_MS, enabled })
@@ -33,7 +25,7 @@ export function useInvalidateNet() {
   return () => qc.invalidateQueries()
 }
 
-const tokenAddrs = [deployment.token0, deployment.token1] as const
+export const tokenAddrs = [deployment.token0, deployment.token1] as const
 
 export function useTokenSymbols() {
   const { data } = useReadContracts({
@@ -76,4 +68,21 @@ export function parseAmount(s: string) {
   } catch {
     return undefined
   }
+}
+
+/** The account's allowances of both tokens to the vault. */
+export function useVaultAllowances() {
+  const { address } = useAccount()
+  return useReadContracts({
+    contracts: tokenAddrs.map(
+      (token) =>
+        ({
+          address: token,
+          abi: erc20Abi,
+          functionName: 'allowance',
+          args: [address ?? zeroAddress, deployment.vault],
+        }) as const,
+    ),
+    query: { enabled: !!address, refetchInterval: REFETCH_MS, select: (r) => r.map((x) => x.result) },
+  })
 }

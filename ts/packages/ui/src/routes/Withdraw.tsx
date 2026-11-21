@@ -1,3 +1,4 @@
+import { withdrawCall } from '@net-hook/sdk'
 import { useMutation } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
@@ -5,7 +6,7 @@ import { WriteGate } from '@/components/Connect.tsx'
 import { Details, Row } from '@/components/Details.tsx'
 import { Screen } from '@/components/Screen.tsx'
 import { TokenAmountInput } from '@/components/TokenAmountInput.tsx'
-import { TxSteps, useSteps } from '@/components/TxSteps.tsx'
+import { UserOpStatus } from '@/components/UserOpStatus.tsx'
 import { Button } from '@/components/ui/button.tsx'
 import { useAccount } from '@/lib/account.tsx'
 import { errorMessage, tokens } from '@/lib/format.ts'
@@ -13,25 +14,22 @@ import {
   deployment,
   parseAmount,
   useDebounced,
-  useInvalidateNet,
   useNetQuery,
   usePublicNet,
   useTokenSymbols,
-  useWalletNet,
 } from '@/lib/net.ts'
+import { useUserOp } from '@/lib/userOp.ts'
 
 export const Route = createFileRoute('/Withdraw')({ component: Withdraw })
 
 function Withdraw() {
   const client = usePublicNet()
-  const wallet = useWalletNet()
-  const invalidate = useInvalidateNet()
   const { address } = useAccount()
   const [, s1] = useTokenSymbols()
   const [value, setValue] = useState('')
   const shares = parseAmount(value)
   const debounced = useDebounced(shares)
-  const { steps, reset, update, failPending } = useSteps(STEPS)
+  const op = useUserOp()
 
   const lp = address && { vault: deployment.vault, lp: address }
   // biome-ignore lint/style/noNonNullAssertion: enabled only when connected
@@ -48,20 +46,11 @@ function Withdraw() {
 
   const run = useMutation({
     mutationFn: async () => {
-      if (!wallet || !shares) return
-      reset()
-      const p = { vault: deployment.vault, lp: wallet.account.address }
-      const { fee } = await client.previewExitFee({ ...p, shares })
-      update('withdraw', { status: 'pending' })
-      const hash = await wallet.withdraw({ vault: deployment.vault, shares })
-      update('withdraw', { hash })
-      const r = await client.waitForTransactionReceipt({ hash })
-      if (r.status !== 'success') throw new Error('withdraw reverted')
-      update('withdraw', { status: 'confirmed' })
+      if (!address || !shares) return
+      const { fee } = await client.previewExitFee({ vault: deployment.vault, lp: address, shares })
+      await op.send([withdrawCall({ vault: deployment.vault, shares, to: address })])
       return { shares, fee }
     },
-    onError: failPending,
-    onSettled: invalidate,
   })
 
   const p = preview.data
@@ -97,8 +86,10 @@ function Withdraw() {
               {run.isPending ? 'Withdrawing…' : 'Withdraw'}
             </Button>
           </WriteGate>
-          <TxSteps steps={steps} />
-          {run.error && <p className="text-sm text-th_negative">{errorMessage(run.error)}</p>}
+          {run.error && op.state.phase === 'idle' && (
+            <p className="text-sm text-th_negative">{errorMessage(run.error)}</p>
+          )}
+          <UserOpStatus title="Withdraw" calls={['withdraw']} state={op.state} />
           {run.data && (
             <Details>
               <Row label="Shares redeemed" value={tokens(run.data.shares)} raw={String(run.data.shares)} />
@@ -114,5 +105,3 @@ function Withdraw() {
     </Screen>
   )
 }
-
-const STEPS = [{ id: 'withdraw', label: 'Withdraw' }]

@@ -1,4 +1,4 @@
-import type { DepositStep } from '@net-hook/sdk'
+import { depositCalls } from '@net-hook/sdk'
 import { useMutation } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
@@ -7,64 +7,67 @@ import { WriteGate } from '@/components/Connect.tsx'
 import { Details, Row } from '@/components/Details.tsx'
 import { Screen } from '@/components/Screen.tsx'
 import { TokenAmountInput } from '@/components/TokenAmountInput.tsx'
-import { TxSteps, useSteps } from '@/components/TxSteps.tsx'
+import { UserOpStatus } from '@/components/UserOpStatus.tsx'
 import { Button } from '@/components/ui/button.tsx'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible.tsx'
+import { useAccount } from '@/lib/account.tsx'
 import { errorMessage, tokens } from '@/lib/format.ts'
 import {
   deployment,
   parseAmount,
-  useInvalidateNet,
   usePublicNet,
   useTokenBalances,
   useTokenSymbols,
-  useWalletNet,
+  useVaultAllowances,
 } from '@/lib/net.ts'
+import { useUserOp } from '@/lib/userOp.ts'
 
 export const Route = createFileRoute('/Deposit')({ component: Deposit })
 
 function Deposit() {
   const client = usePublicNet()
-  const wallet = useWalletNet()
-  const invalidate = useInvalidateNet()
+  const { address } = useAccount()
   const [s0, s1] = useTokenSymbols()
   const balances = useTokenBalances()
+  const allowances = useVaultAllowances()
+  const op = useUserOp()
   const [v0, setV0] = useState('')
   const [v1, setV1] = useState('')
   const [vMin, setVMin] = useState('0')
   const a0 = parseAmount(v0)
   const a1 = parseAmount(v1)
   const minShares = parseAmount(vMin || '0')
-  const { steps, reset, update, failPending } = useSteps(STEPS)
 
+  const calls =
+    a0 !== undefined && a1 !== undefined && minShares !== undefined
+      ? depositCalls({
+          vault: deployment.vault,
+          token0: deployment.token0,
+          token1: deployment.token1,
+          amount0Max: a0,
+          amount1Max: a1,
+          minShares,
+          allowance0: allowances.data?.[0],
+          allowance1: allowances.data?.[1],
+        })
+      : undefined
+  const callLabels = calls?.map((c) =>
+    c.to === deployment.token0 ? `approve ${s0}` : c.to === deployment.token1 ? `approve ${s1}` : 'deposit',
+  )
+
+  const [sent, setSent] = useState<string[]>([])
   const run = useMutation({
     mutationFn: async () => {
-      if (!wallet || a0 === undefined || a1 === undefined || minShares === undefined) return
-      reset()
-      const lp = { vault: deployment.vault, lp: wallet.account.address }
+      if (!address || !calls || !callLabels) return
+      setSent(callLabels)
+      const lp = { vault: deployment.vault, lp: address }
       const before = (await client.getLp(lp)).shares
-      const onStep = ({ step, status, hash }: DepositStep) =>
-        update(step, status === 'skipped' ? { status, note: 'allowance ok' } : { status, hash })
-      const hash = await wallet.deposit({
-        vault: deployment.vault,
-        token0: deployment.token0,
-        token1: deployment.token1,
-        amount0Max: a0,
-        amount1Max: a1,
-        minShares,
-        onStep,
-      })
-      const r = await client.waitForTransactionReceipt({ hash })
-      if (r.status !== 'success') throw new Error('deposit reverted')
-      update('deposit', { status: 'confirmed' })
+      await op.send(calls)
       return (await client.getLp(lp)).shares - before
     },
-    onError: failPending,
-    onSettled: invalidate,
   })
 
-  const labels = { approve0: `Approve ${s0}`, approve1: `Approve ${s1}`, deposit: 'Deposit' }
-  const valid = a0 !== undefined && a1 !== undefined && minShares !== undefined && (a0 > 0n || a1 > 0n)
+  const valid = calls !== undefined && ((a0 ?? 0n) > 0n || (a1 ?? 0n) > 0n)
 
   return (
     <Screen title="Deposit" maxWidth={480}>
@@ -87,13 +90,18 @@ function Deposit() {
               <TokenAmountInput label="Minimum shares (reverts below)" value={vMin} onChange={setVMin} />
             </CollapsibleContent>
           </Collapsible>
+          {valid && callLabels && (
+            <p className="text-th_base-secondary text-xs">One userOp: {callLabels.join(' · ')}</p>
+          )}
           <WriteGate>
             <Button type="submit" className="h-10 w-full" disabled={!valid || run.isPending}>
               {run.isPending ? 'Depositing…' : 'Deposit'}
             </Button>
           </WriteGate>
-          <TxSteps steps={steps.map((s) => ({ ...s, label: labels[s.id as keyof typeof labels] }))} />
-          {run.error && <p className="text-sm text-th_negative">{errorMessage(run.error)}</p>}
+          {run.error && op.state.phase === 'idle' && (
+            <p className="text-sm text-th_negative">{errorMessage(run.error)}</p>
+          )}
+          <UserOpStatus title="Deposit" calls={sent} state={op.state} />
           {run.data !== undefined && (
             <Details>
               <Row label="Shares minted" value={tokens(run.data)} raw={String(run.data)} />
@@ -104,9 +112,3 @@ function Deposit() {
     </Screen>
   )
 }
-
-const STEPS = [
-  { id: 'approve0', label: 'Approve token0' },
-  { id: 'approve1', label: 'Approve token1' },
-  { id: 'deposit', label: 'Deposit' },
-]
