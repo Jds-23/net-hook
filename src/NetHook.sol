@@ -47,8 +47,28 @@ contract NetHook is IHooks {
     event RangeRegistered(PoolId indexed id, bytes32 indexed positionKey, int24 tickLower, int24 tickUpper);
     event RangeDeregistered(PoolId indexed id, bytes32 indexed positionKey, int24 tickLower, int24 tickUpper);
     event AccountOpened(PoolId indexed id, bytes32 indexed positionKey, address indexed curator, uint16 perfBps);
-    event ExitFee(
-        PoolId indexed id, bytes32 indexed positionKey, uint256 fee0, uint256 fee1, int256 excess, int256 hodlPnl
+    /// @notice Emitted on every exit of a Net account (also when the fee is 0), so the position can be
+    ///         replayed off-chain: the fee leaves via the afterRemoveLiquidity return delta, outside the
+    ///         pool's ModifyLiquidity amounts.
+    /// @param owner The modifyLiquidity sender (position owner in the PoolManager).
+    /// @param fee0 Fee paid to the curator in token0 (ERC6909 claims).
+    /// @param fee1 Fee paid to the curator in token1 (ERC6909 claims).
+    /// @param benchmark0 Full-range benchmark fees (feeF), token1-valued, at the pre-exit liquidity.
+    /// @param benchmark1 Full-range benchmark LVR (lvrF), token1-valued, at the pre-exit liquidity.
+    /// @param excess Curator net minus max(benchmark net, 0) (the hurdle), token1.
+    /// @param hodlPnl Position value plus fees minus the HODL value of deposits, token1.
+    event ExitFeeCharged(
+        PoolId indexed poolId,
+        address indexed owner,
+        int24 tickLower,
+        int24 tickUpper,
+        bytes32 salt,
+        uint256 fee0,
+        uint256 fee1,
+        uint256 benchmark0,
+        uint256 benchmark1,
+        int256 excess,
+        int256 hodlPnl
     );
     event Deposit(PoolId indexed id, bytes32 indexed positionKey, uint256 amount0, uint256 amount1, uint128 lF);
 
@@ -265,7 +285,7 @@ contract NetHook is IHooks {
         PoolId id = key.toId();
         bytes32 pk = Position.calculatePositionKey(sender, params.tickLower, params.tickUpper, params.salt);
         if (accounts[id][pk].curator != address(0) && params.liquidityDelta < 0) {
-            hookDelta = _exit(id, pk, key, uint128(uint256(-params.liquidityDelta)), delta);
+            hookDelta = _exit(id, pk, key, sender, params, delta);
         }
         address r = registrant[id][pk];
         if (r != address(0) && poolManager.getPositionLiquidity(id, pk) == 0) {
@@ -424,28 +444,28 @@ contract NetHook is IHooks {
         address sender,
         bytes calldata hookData
     ) internal {
-            address curator;
-            uint16 perfBps;
-            if (hookData.length >= 65) {
-                (curator, perfBps) = abi.decode(hookData[1:], (address, uint16));
-                if (perfBps > MAX_PERF_BPS) revert PerfTooHigh(perfBps);
-            }
-            bool fresh = _maybeRegister(id, pk, key, params, curator != address(0) ? curator : sender);
-            // Accounts open only on a fresh position: earlier liquidity has no entry snapshot.
-            if (
-                fresh && curator != address(0)
-                    && poolManager.getPositionLiquidity(id, pk) == uint128(uint256(params.liquidityDelta))
-            ) {
-                Account storage a = accounts[id][pk];
-                a.curator = curator;
-                a.perfBps = perfBps;
-                a.entryTs = uint32(block.timestamp);
-                a.tickLower = params.tickLower;
-                a.tickUpper = params.tickUpper;
-                (, a.secondsInsideSnap) = lvrGrowthInside(id, params.tickLower, params.tickUpper);
-                emit AccountOpened(id, pk, curator, perfBps);
-            }
-            }
+        address curator;
+        uint16 perfBps;
+        if (hookData.length >= 65) {
+            (curator, perfBps) = abi.decode(hookData[1:], (address, uint16));
+            if (perfBps > MAX_PERF_BPS) revert PerfTooHigh(perfBps);
+        }
+        bool fresh = _maybeRegister(id, pk, key, params, curator != address(0) ? curator : sender);
+        // Accounts open only on a fresh position: earlier liquidity has no entry snapshot.
+        if (
+            fresh && curator != address(0)
+                && poolManager.getPositionLiquidity(id, pk) == uint128(uint256(params.liquidityDelta))
+        ) {
+            Account storage a = accounts[id][pk];
+            a.curator = curator;
+            a.perfBps = perfBps;
+            a.entryTs = uint32(block.timestamp);
+            a.tickLower = params.tickLower;
+            a.tickUpper = params.tickUpper;
+            (, a.secondsInsideSnap) = lvrGrowthInside(id, params.tickLower, params.tickUpper);
+            emit AccountOpened(id, pk, curator, perfBps);
+        }
+    }
 
     /// @return fresh true if the position was registered by this call
     function _maybeRegister(
@@ -655,20 +675,26 @@ contract NetHook is IHooks {
 
     // ================================================================== exit fee (spec §2.5)
 
-    /// @dev Withdraw `lRem` of the account's liquidity (already crystallised in beforeRemoveLiquidity): charge PERF on min(φ·E', φ·H), take it
+    /// @dev Withdraw `-params.liquidityDelta` of the account's liquidity (already crystallised in beforeRemoveLiquidity): charge PERF on min(φ·E', φ·H), take it
     ///      from the withdrawn amounts as ERC6909 claims for the curator, then scale the account by (1 − φ).
-    function _exit(PoolId id, bytes32 pk, PoolKey calldata key, uint128 lRem, BalanceDelta delta)
-        internal
-        returns (BalanceDelta hookDelta)
-    {
+    function _exit(
+        PoolId id,
+        bytes32 pk,
+        PoolKey calldata key,
+        address sender,
+        ModifyLiquidityParams calldata params,
+        BalanceDelta delta
+    ) internal returns (BalanceDelta hookDelta) {
         Account storage a = accounts[id][pk];
         uint128 lAfter = poolManager.getPositionLiquidity(id, pk);
-        uint128 lBefore = lAfter + lRem;
+        uint128 lBefore = lAfter + uint128(uint256(-params.liquidityDelta));
         uint160 s = closeState[id].lastMeanSqrtPX96;
-        (uint256 fee, int256 excess, int256 h) = _perfFee(id, a, lBefore, lRem, s);
-        (uint256 t0, uint256 t1) = _split(fee, delta, s);
+        Perf memory f = _perfFee(id, a, lBefore, lBefore - lAfter, s);
+        (uint256 t0, uint256 t1) = _split(f.fee, delta, s);
         _pay(key, a.curator, t0, t1);
-        emit ExitFee(id, pk, t0, t1, excess, h);
+        emit ExitFeeCharged(
+            id, sender, params.tickLower, params.tickUpper, params.salt, t0, t1, f.feeF, f.lvrF, f.excess, f.h
+        );
         if (lAfter > 0) _scale(a, lAfter, lBefore);
         hookDelta = toBalanceDelta(int128(int256(t0)), int128(int256(t1)));
     }
@@ -679,18 +705,28 @@ contract NetHook is IHooks {
         if (t1 > 0) poolManager.mint(curator, key.currency1.toId(), t1);
     }
 
+    /// @dev Exit fee inputs and result, as emitted in ExitFeeCharged.
+    struct Perf {
+        uint256 fee;
+        int256 excess;
+        int256 h;
+        uint256 feeF;
+        uint256 lvrF;
+    }
+
     function _perfFee(PoolId id, Account storage a, uint128 lBefore, uint128 lRem, uint160 s)
         internal
         view
-        returns (uint256 fee, int256 excess, int256 h)
+        returns (Perf memory f)
     {
         // beforeRemoveLiquidity checkpointed at lBefore; book from those snapshots.
         Seg memory t = _totals(id, a, lBefore, _nowAtCheckpoint(id, a));
+        (f.feeF, f.lvrF) = (t.feeF, t.lvrF);
         int256 netF = int256(t.feeF) - int256(t.lvrF);
-        excess = int256(t.feeC) - int256(t.lvrC) - (netF > 0 ? netF : int256(0)); // hurdle
+        f.excess = int256(t.feeC) - int256(t.lvrC) - (netF > 0 ? netF : int256(0)); // hurdle
         uint256 dep = NetMath.value0(a.x0Dep, s, true) + a.y0Dep;
-        h = int256(NetMath.positionValue(lBefore, a.tickLower, a.tickUpper, s) + t.feeC) - int256(dep);
-        fee = NetMath.perfFee(excess, h, a.hwmCarry, a.perfBps, lRem, lBefore, dep / H_DUST_DIV);
+        f.h = int256(NetMath.positionValue(lBefore, a.tickLower, a.tickUpper, s) + t.feeC) - int256(dep);
+        f.fee = NetMath.perfFee(f.excess, f.h, a.hwmCarry, a.perfBps, lRem, lBefore, dep / H_DUST_DIV);
     }
 
     /// @dev Split a token1-valued fee pro rata over the withdrawn amounts, rounded down, capped at them.

@@ -742,12 +742,35 @@ export const netHookAbi = [
     type: 'event',
     anonymous: false,
     inputs: [
-      { name: 'id', internalType: 'PoolId', type: 'bytes32', indexed: true },
       {
-        name: 'positionKey',
-        internalType: 'bytes32',
+        name: 'poolId',
+        internalType: 'PoolId',
         type: 'bytes32',
         indexed: true,
+      },
+      {
+        name: 'owner',
+        internalType: 'address',
+        type: 'address',
+        indexed: true,
+      },
+      {
+        name: 'tickLower',
+        internalType: 'int24',
+        type: 'int24',
+        indexed: false,
+      },
+      {
+        name: 'tickUpper',
+        internalType: 'int24',
+        type: 'int24',
+        indexed: false,
+      },
+      {
+        name: 'salt',
+        internalType: 'bytes32',
+        type: 'bytes32',
+        indexed: false,
       },
       {
         name: 'fee0',
@@ -757,6 +780,18 @@ export const netHookAbi = [
       },
       {
         name: 'fee1',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+      {
+        name: 'benchmark0',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+      {
+        name: 'benchmark1',
         internalType: 'uint256',
         type: 'uint256',
         indexed: false,
@@ -774,7 +809,7 @@ export const netHookAbi = [
         indexed: false,
       },
     ],
-    name: 'ExitFee',
+    name: 'ExitFeeCharged',
   },
   {
     type: 'event',
