@@ -155,14 +155,29 @@ contract Deploy7702 is Script {
         return BatchExecutor.Call(target, 0, data);
     }
 
-    /// @dev Deploys: hook, tokens, routers.
-    function _batchA(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
-        c = new BatchExecutor.Call[](5);
-        c[0] = _create(p.hookSalt, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL)));
-        c[1] = _create(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
-        c[2] = _create(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
-        c[3] = _create(_salt(p, "lpRouter"), _lpRouterCode(p));
-        c[4] = _create(_salt(p, "swapRouter"), _swapRouterCode(p));
+    /// @dev Deploys: hook, tokens, routers. Tokens and routers use EOA-scoped salts and do not depend on
+    ///      the hook, so a redeploy from the same EOA (new hook bits, #18) reuses them: any of those
+    ///      already on-chain is left out (the factory reverts on an occupied address).
+    function _batchA(Plan memory p) internal view returns (BatchExecutor.Call[] memory c) {
+        BatchExecutor.Call[5] memory all = [
+            _create(p.hookSalt, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL))),
+            _create(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA")),
+            _create(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB")),
+            _create(_salt(p, "lpRouter"), _lpRouterCode(p)),
+            _create(_salt(p, "swapRouter"), _swapRouterCode(p))
+        ];
+        address ta = _c2(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
+        address tb = _c2(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
+        address[5] memory at = [p.hook, ta, tb, p.lpRouter, p.swapRouter];
+        uint256 n;
+        for (uint256 i; i < 5; i++) {
+            if (at[i].code.length == 0) n++;
+        }
+        c = new BatchExecutor.Call[](n);
+        n = 0;
+        for (uint256 i; i < 5; i++) {
+            if (at[i].code.length == 0) c[n++] = all[i];
+        }
     }
 
     /// @dev Vault, then the EOA's setup: mint, approvals, pool init, background liquidity, first deposit.

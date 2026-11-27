@@ -20,6 +20,8 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     liquidity,
     totalSupply,
     totalValue,
+    maxRebalCostBps,
+    maxDriftBps,
   ] = await Promise.all([
     read('hook'),
     read('curator'),
@@ -32,6 +34,8 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     read('liquidity'),
     read('totalSupply'),
     read('totalValue'),
+    read('MAX_REBAL_COST_BPS'),
+    read('MAX_DRIFT_BPS'),
   ])
   return {
     hook,
@@ -45,6 +49,10 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     liquidity,
     totalSupply,
     totalValue,
+    /** Cap on a rebalance swap's cost at P̂, in bps of the vault value (`RebalCostTooHigh` above it). */
+    maxRebalCostBps,
+    /** Max |live price / P̂ − 1| in bps for `deposit` and `withdraw` (`Drift` above it). */
+    maxDriftBps,
   }
 }
 
@@ -60,6 +68,8 @@ type VaultGetter =
   | 'liquidity'
   | 'totalSupply'
   | 'totalValue'
+  | 'MAX_REBAL_COST_BPS'
+  | 'MAX_DRIFT_BPS'
 
 export async function getLp(client: Client, { vault, lp }: LpParams) {
   const [account, shares] = await Promise.all([

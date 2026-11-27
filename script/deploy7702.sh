@@ -4,6 +4,7 @@
 # Env:   RPC_URL (default https://sepolia.unichain.org), SKIP_SMOKE=1 to skip the register/deregister smoke tx.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[[ $(cast chain-id --rpc-url "${RPC_URL:-https://sepolia.unichain.org}") == 1301 ]] || { echo "RPC is not Unichain Sepolia (1301)"; exit 1; }
 
 ACCOUNT="${1:-netdeployer}"
 RPC="${RPC_URL:-https://sepolia.unichain.org}"
@@ -52,7 +53,9 @@ has_code() { [[ $(cast codesize "$1" --rpc-url "$RPC") != 0 ]]; }
 if delegated && has_code "$HOOK"; then
   echo "== 2/4 EOA delegated and batch A on-chain, skipping =="
 else
-  send "2/4 delegate EOA + batch A (hook, tokens, routers)" "$EOA" $OUT/batchA.hex --auth "$EXECUTOR"
+  # A redeploy from an EOA that is already delegated (#18) needs no new authorization.
+  if delegated; then auth=(); else auth=(--auth "$EXECUTOR"); fi
+  send "2/4 delegate EOA + batch A (hook, tokens, routers)" "$EOA" $OUT/batchA.hex ${auth[@]+"${auth[@]}"}
   retry delegated || { echo "EOA not delegated to $EXECUTOR"; exit 1; }
   retry has_code "$HOOK" || { echo "no hook code at $HOOK"; exit 1; }
 fi

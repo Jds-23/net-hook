@@ -11,6 +11,7 @@ test('vault reads match the live deployment', async () => {
   expect(vault.poolId).toBe(d.poolId)
   expect(vault.liquidity).toBeGreaterThan(0n)
   expect(vault.totalValue).toBeGreaterThan(0n)
+  expect([vault.maxRebalCostBps, vault.maxDriftBps]).toEqual([50, 50])
 })
 
 test('meter runs a 600s window on the 5bp pool', async () => {

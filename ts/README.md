@@ -42,14 +42,17 @@ The tests fork `https://sepolia.unichain.org` unless `FORK_URL` is set. They fai
 | Command | Signer | Output |
 |---|---|---|
 | `meter` | no | Window length, window id, mean tick and price, EWMA rate, `lvrGlobalX128`, `secondsGlobal`, `phiGX128` |
-| `status` | no | Vault range, curator, `perfBps`, liquidity, idle balances, total shares, total value in token1 |
+| `status` | no | Vault range, curator, `perfBps`, `maxRebalCostBps`, `maxDriftBps`, liquidity, idle balances, total shares, total value in token1 |
 | `lp [address]` | if `address` is omitted | Shares, deposits, pending net for the curator side and the benchmark, exit fee preview |
 | `faucet [amount]` | yes | Mints `amount` (default 1000) of both mock tokens to the signer |
 | `deposit <amount0> <amount1> [--min-shares]` | yes | Approves each token for exactly the missing allowance, deposits, and prints the minted shares |
-| `withdraw [shares] [--all] [--to]` | yes | Redeems shares and prints the exit fee that the vault charged |
+| `withdraw [shares] [--all] [--to]` | yes | Redeems shares and prints the exit fee that the vault charged. Reverts with `Drift` if the live price is more than `MAX_DRIFT_BPS` from P̂. |
+| `emergency-withdraw [shares] [--all] [--to]` | yes | `withdraw` without the drift check. The exit fee is the larger of the fees at P̂ and at the live price. |
 | `rebalance --lo --hi [--zero-for-one \| --one-for-zero] [--amount] [--limit-tick]` | curator | Moves the vault to `[lo, hi)`. A swap of `--amount` exact input runs first if a direction is given. |
 | `history [--lp] [--from-block \| --blocks] [--block-range]` | no | Vault `Deposited`, `Withdrawn`, `Rebalanced`, `ExitFee`, and pool `WindowClosed` events, oldest first |
 | `watch` | no | Streams the same events as `history` until you stop it |
+
+Vault reverts are decoded into readable messages: `Drift`, `RebalCostTooHigh(cost, value)` (a rebalance swap costing more than `MAX_REBAL_COST_BPS` of the vault value), `RebalCapTooHigh`, `DriftCapTooHigh`, `NotCurator`, `Slippage`, `InsufficientShares`.
 
 Amounts are decimal strings in token units (18 decimals). With `--raw`, they are integers. X128 and X32 values are always raw.
 
@@ -60,8 +63,8 @@ Amounts are decimal strings in token units (18 decimals). With `--raw`, they are
 | Option | Default |
 |---|---|
 | `--rpc-url` | `https://sepolia.unichain.org` |
-| `--hook` | `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81` |
-| `--vault` | `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197` |
+| `--hook` | `0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80` |
+| `--vault` | `0x66ba7986CdBc123F291D7aE40Fd7e334b3a85b47` |
 | `--private-key` | `PRIVATE_KEY` env |
 | `--account` | none. Names a Foundry keystore in `~/.foundry/keystores`. |
 | `--raw` | off |
@@ -94,11 +97,11 @@ Each action is also a standalone function that takes the client as its first arg
 | Action | Contract | Returns |
 |---|---|---|
 | `getMeter`, `getMeanTick`, `getPhiG`, `getCloseState`, `getGrowth` | `NetHook` | Meter state for `poolId` |
-| `getAccount`, `isRegistered`, `getPositionPendingNet` | `NetHook` | State for one `positionKey` |
-| `getVault` | `NetVault` | Range, curator, `perfBps`, `poolId`, idle balances, liquidity, total supply, total value |
+| `isRegistered` | `NetHook` | Whether one `positionKey` is registered with the meter. The hook keeps no per-position accounts; LP accounting is in `NetVault`. |
+| `getVault` | `NetVault` | Range, curator, `perfBps`, `maxRebalCostBps`, `maxDriftBps`, `poolId`, idle balances, liquidity, total supply, total value |
 | `getLp`, `getPendingTotals`, `getPendingNet`, `previewExitFee` | `NetVault` | State for one LP |
 | `getHistory`, `watchEvents` | both | Decoded events, as in the CLI |
-| `deposit`, `withdraw`, `rebalance` | `NetVault` | Transaction hash |
+| `deposit`, `withdraw`, `emergencyWithdraw`, `rebalance` | `NetVault` | Transaction hash |
 | `mint` | mock ERC-20 | Transaction hash |
 | `ensureAllowance` | ERC-20 | Approval hash, or `undefined` if the allowance was enough |
 | `depositCalls`, `withdrawCall`, `mintCall`, `approveCall` | `NetVault`, ERC-20 | `{ to, data }` calls to batch, for example in a smart-account userOp. `depositCalls` leaves out an approval when the `allowance0` / `allowance1` you pass already covers it. |
@@ -109,7 +112,9 @@ Each action is also a standalone function that takes the client as its first arg
 
 `buildSwapParams({ zeroForOne, amountIn, limitTick? })` builds the exact-input `SwapParams` that `rebalance` sends. Without `limitTick`, the price limit is the v4 minimum or maximum. `getSqrtPriceAtTick` is a port of v4 `TickMath.getSqrtPriceAtTick`.
 
-`rebalance` reverts in the client if the signer is not the vault curator.
+`rebalance` reverts in the client if the signer is not the vault curator. `vaultErrorMessage(err)` turns a decoded vault revert into a readable message, or returns `undefined`.
+
+`deployments` holds the current deployment; `superseded` lists the earlier hook and vault addresses (other ABIs, for old events only).
 
 `deposit` takes an optional `onStep` callback. It reports each approval as `pending`, then `confirmed` with its hash or `skipped` when the allowance already covers it, and reports the deposit as `pending` before and after it is sent. The format helpers (`amount`, `priceAtTick`, `fromX32`, `fromX128`, `trimDecimals`) are exported too.
 

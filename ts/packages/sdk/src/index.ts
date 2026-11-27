@@ -6,7 +6,15 @@ export * from './actions/swap.ts'
 export * from './actions/vault.ts'
 export * from './actions/writes.ts'
 export { netActions, netWalletActions } from './decorator.ts'
-export { type Deployment, deployments, getDeployment, type PoolKey, poolKey } from './deployments.ts'
+export {
+  type Deployment,
+  deployments,
+  getDeployment,
+  type PoolKey,
+  poolKey,
+  superseded,
+} from './deployments.ts'
+export { vaultErrorMessage } from './errors.ts'
 export * from './format.ts'
 export { netHookAbi, netVaultAbi } from './generated.ts'
 export * from './tickMath.ts'

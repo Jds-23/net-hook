@@ -9,6 +9,9 @@ import {
   MAX_TICK,
   MIN_SQRT_PRICE,
   MIN_TICK,
+  poolKey,
+  swapCalls,
+  vaultErrorMessage,
 } from '../src/index.ts'
 import { client, impersonate, lp } from './utils.ts'
 
@@ -99,4 +102,34 @@ test('rebalance rejects a non-curator signer', async () => {
   await expect(lp.rebalance({ vault: d.vault, tickLower: -1000, tickUpper: 1000 })).rejects.toThrow(
     /not the vault curator/,
   )
+})
+
+test('off P̂ a deposit reverts with Drift; emergencyWithdraw still exits', async () => {
+  const snap = await client.snapshot()
+  try {
+    const amount = parseEther('100')
+    await wait(await lp.mint({ token: d.token0, amount }))
+    await wait(await lp.mint({ token: d.token1, amount }))
+    await wait(await lp.deposit({ ...tokens, amount0Max: parseEther('10'), amount1Max: parseEther('10') }))
+    const { shares } = await client.getLp({ vault: d.vault, lp: lp.account.address })
+
+    // ~5% up in price: well past MAX_DRIFT_BPS (0.5%) from P̂, which only moves when a window closes.
+    for (const call of swapCalls({
+      router: d.swapRouter,
+      key: poolKey(d),
+      zeroForOne: false,
+      amountIn: parseEther('50'),
+      sqrtPriceLimitX96: MAX_SQRT_PRICE - 1n,
+    }))
+      await wait(await lp.sendTransaction(call))
+
+    const err = await lp.deposit({ ...tokens, amount0Max: amount, amount1Max: amount }).catch((e) => e)
+    expect(vaultErrorMessage(err)).toMatch(/^Drift/)
+    expect(vaultErrorMessage(await lp.withdraw({ vault: d.vault, shares }).catch((e) => e))).toMatch(/^Drift/)
+
+    expect((await wait(await lp.emergencyWithdraw({ vault: d.vault, shares }))).status).toBe('success')
+    expect((await client.getLp({ vault: d.vault, lp: lp.account.address })).shares).toBe(0n)
+  } finally {
+    await client.revert({ id: snap })
+  }
 })
