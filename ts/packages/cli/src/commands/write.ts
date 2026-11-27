@@ -1,7 +1,7 @@
+import { amount } from '@net-hook/sdk'
 import { parseUnits } from 'viem'
 import { z } from 'zod'
 import { net, signerEnv } from '../context.ts'
-import { amount } from '../format.ts'
 import type { NetCli } from '../index.ts'
 
 const tx = { hash: z.string(), status: z.string() }

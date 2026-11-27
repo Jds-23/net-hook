@@ -1,0 +1,160 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Porto theme tokens (apps/theme/porto-theme.ts), light then dark. */
+:root {
+  --th-base: #fcfcfc;
+  --th-base-alt: #f0f0f0;
+  --th-base-plane: #f9f9f9;
+  --th-base-border: #e0e0e0;
+  --th-base-hovered: #f0f0f0;
+  --th-base-content: #202020;
+  --th-base-secondary: #838383;
+  --th-base-tertiary: #8d8d8d;
+  --th-accent: #0588f0;
+  --th-focus: #0090ff;
+  --th-separator: #e0e0e0;
+  --th-frame: #fcfcfc;
+  --th-frame-border: #f0f0f0;
+  --th-field: #f9f9f9;
+  --th-field-border: #e0e0e0;
+  --th-field-error: #eb8e90;
+  --th-primary: #0090ff;
+  --th-primary-hovered: #058bf0;
+  --th-secondary: #e8e8e8;
+  --th-secondary-hovered: #e0e0e0;
+  --th-disabled: #f0f0f0;
+  --th-disabled-content: #bbbbbb;
+  --th-positive: #30a46c;
+  --th-positive-bg: #e3f3e8;
+  --th-negative: #e5484d;
+  --th-negative-bg: #fcd8da;
+  --th-warning: #e2a336;
+  --th-warning-bg: #fefbe9;
+}
+
+.dark {
+  --th-base: #191919;
+  --th-base-alt: #2a2a2a;
+  --th-base-plane: #222222;
+  --th-base-border: #2a2a2a;
+  --th-base-hovered: #222222;
+  --th-base-content: #eeeeee;
+  --th-base-secondary: #7b7b7b;
+  --th-base-tertiary: #6e6e6e;
+  --th-accent: #3b9eff;
+  --th-focus: #0090ff;
+  --th-separator: #484848;
+  --th-frame: #191919;
+  --th-frame-border: #313131;
+  --th-field: #191919;
+  --th-field-border: #313131;
+  --th-field-error: #b54548;
+  --th-primary: #0090ff;
+  --th-primary-hovered: #3b9eff;
+  --th-secondary: #2a2a2a;
+  --th-secondary-hovered: #313131;
+  --th-disabled: #222222;
+  --th-disabled-content: #606060;
+  --th-positive: #30a46c;
+  --th-positive-bg: #1a3428;
+  --th-negative: #e5484d;
+  --th-negative-bg: #500f1c;
+  --th-warning: #f59e0b;
+  --th-warning-bg: #252018;
+}
+
+/* shadcn variables, mapped onto Porto tokens. */
+:root,
+.dark {
+  --radius: 8px;
+  --background: var(--th-base-plane);
+  --foreground: var(--th-base-content);
+  --card: var(--th-base);
+  --card-foreground: var(--th-base-content);
+  --popover: var(--th-base);
+  --popover-foreground: var(--th-base-content);
+  --primary: var(--th-primary);
+  --primary-foreground: #ffffff;
+  --secondary: var(--th-secondary);
+  --secondary-foreground: var(--th-base-content);
+  --muted: var(--th-base-alt);
+  --muted-foreground: var(--th-base-secondary);
+  --accent: var(--th-base-hovered);
+  --accent-foreground: var(--th-base-content);
+  --destructive: var(--th-negative);
+  --border: var(--th-base-border);
+  --input: var(--th-field-border);
+  --ring: var(--th-focus);
+}
+
+@theme inline {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  --radius-sm: 5px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-th_small: 5px;
+  --radius-th_medium: 8px;
+  --radius-th_large: 14px;
+
+  --color-th_base: var(--th-base-content);
+  --color-th_base-bg: var(--th-base);
+  --color-th_base-alt: var(--th-base-alt);
+  --color-th_base-plane: var(--th-base-plane);
+  --color-th_base-border: var(--th-base-border);
+  --color-th_base-secondary: var(--th-base-secondary);
+  --color-th_base-tertiary: var(--th-base-tertiary);
+  --color-th_accent: var(--th-accent);
+  --color-th_focus: var(--th-focus);
+  --color-th_separator: var(--th-separator);
+  --color-th_frame: var(--th-frame);
+  --color-th_frame-border: var(--th-frame-border);
+  --color-th_field: var(--th-field);
+  --color-th_field-border: var(--th-field-border);
+  --color-th_positive: var(--th-positive);
+  --color-th_positive-bg: var(--th-positive-bg);
+  --color-th_negative: var(--th-negative);
+  --color-th_negative-bg: var(--th-negative-bg);
+  --color-th_warning: var(--th-warning);
+  --color-th_warning-bg: var(--th-warning-bg);
+  --color-th_disabled-content: var(--th-disabled-content);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-th_base-plane font-sans text-th_base antialiased;
+    font-feature-settings: "tnum";
+  }
+}

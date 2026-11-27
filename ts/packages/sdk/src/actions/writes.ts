@@ -1,4 +1,13 @@
-import { type Account, type Address, type Chain, type Client, erc20Abi, parseAbi, type Transport } from 'viem'
+import {
+  type Account,
+  type Address,
+  type Chain,
+  type Client,
+  erc20Abi,
+  type Hex,
+  parseAbi,
+  type Transport,
+} from 'viem'
 import { readContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
 import { netVaultAbi } from '../generated.ts'
 import { getSqrtPriceAtTick, MAX_SQRT_PRICE, MIN_SQRT_PRICE } from '../tickMath.ts'
@@ -31,6 +40,13 @@ export async function ensureAllowance(
   return hash
 }
 
+/** Progress of `deposit`: each approval is `skipped` when the allowance already covers it. */
+export type DepositStep = {
+  step: 'approve0' | 'approve1' | 'deposit'
+  status: 'pending' | 'skipped' | 'confirmed'
+  hash?: Hex
+}
+
 export async function deposit(
   client: WalletClient,
   {
@@ -40,6 +56,7 @@ export async function deposit(
     amount0Max,
     amount1Max,
     minShares = 0n,
+    onStep,
   }: {
     vault: Address
     token0: Address
@@ -47,17 +64,27 @@ export async function deposit(
     amount0Max: bigint
     amount1Max: bigint
     minShares?: bigint
+    onStep?: (s: DepositStep) => void
   },
 ) {
-  await ensureAllowance(client, { token: token0, spender: vault, amount: amount0Max })
-  await ensureAllowance(client, { token: token1, spender: vault, amount: amount1Max })
-  return writeContract(client, {
+  for (const [step, token, amount] of [
+    ['approve0', token0, amount0Max],
+    ['approve1', token1, amount1Max],
+  ] as const) {
+    onStep?.({ step, status: 'pending' })
+    const hash = await ensureAllowance(client, { token, spender: vault, amount })
+    onStep?.(hash ? { step, status: 'confirmed', hash } : { step, status: 'skipped' })
+  }
+  onStep?.({ step: 'deposit', status: 'pending' })
+  const hash = await writeContract(client, {
     address: vault,
     abi: netVaultAbi,
     functionName: 'deposit',
     args: [amount0Max, amount1Max, minShares],
     chain: client.chain,
   })
+  onStep?.({ step: 'deposit', status: 'pending', hash })
+  return hash
 }
 
 export function withdraw(

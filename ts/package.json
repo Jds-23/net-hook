@@ -7,7 +7,8 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "check": "biome check .",
-    "net": "pnpm -F @net-hook/cli net"
+    "net": "pnpm -F @net-hook/cli net",
+    "ui": "pnpm -F @net-hook/ui dev"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
