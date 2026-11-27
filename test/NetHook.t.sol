@@ -604,6 +604,57 @@ contract NetHookTest is Test, Deployers {
         assertEq(fee, 0);
     }
 
+    /// @dev Expect ExitFeeCharged for a full exit of the curated position, every field checked. fee0/fee1
+    ///      come from a dry-run exit (snapshot + revert); benchmark, excess and H from the public views.
+    function _expectExitFeeCharged(uint128 lRem) internal returns (uint256 fee0, uint256 fee1) {
+        uint256[2] memory bench;
+        (,, bench[0], bench[1]) = hook.pendingTotals(id, _pkC());
+        (int256 excess, int256 h,) = _excessAndH();
+        (fee0, fee1) = _dryRunFee(lRem);
+        vm.expectEmit(true, true, true, true, address(hook));
+        emit NetHook.ExitFeeCharged(
+            id, address(modifyLiquidityRouter), CLO, CHI, SALT_C, fee0, fee1, bench[0], bench[1], excess, h
+        );
+    }
+
+    /// @dev Curator claims an exit of lRem would mint, without keeping the exit.
+    function _dryRunFee(uint128 lRem) internal returns (uint256 fee0, uint256 fee1) {
+        uint256 snap = vm.snapshotState();
+        (uint256 c0, uint256 c1) = _claims();
+        _remove(lRem);
+        (uint256 c0b, uint256 c1b) = _claims();
+        vm.revertToState(snap);
+        (fee0, fee1) = (c0b - c0, c1b - c1);
+    }
+
+    function test_exitFeeCharged_win_emitsAllFields() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0);
+        _noise(40, 60);
+        _step(W, 0);
+        _step(1, 0);
+        (uint256 fee0, uint256 fee1) = _expectExitFeeCharged(1e19);
+        (, uint256 fee) = _remove(1e19);
+        assertGt(fee0 + fee1, 0, "fee charged");
+        assertGt(fee, 0);
+    }
+
+    /// @dev Fee capped to 0 (H < 0): the event still fires, with fee0 = fee1 = 0, so off-chain replay sees
+    ///      every exit of a Net account.
+    function test_exitFeeCharged_loss_emitsZeroFee() public {
+        _addCurated(1e19, _curatorData(2000));
+        _step(3600, 0);
+        _step(5, -6e20);
+        _step(3 * W, 0);
+        _step(1, 0);
+        (uint256 want,,) = _expected(1e19);
+        assertEq(want, 0, "capped to 0");
+        (uint256 fee0, uint256 fee1) = _expectExitFeeCharged(1e19);
+        assertEq(fee0, 0);
+        assertEq(fee1, 0);
+        _remove(1e19);
+    }
+
     /// @dev Two half withdrawals in one block charge the same as one full withdrawal.
     function test_exit_partialEqualsFull() public {
         _addCurated(1e19, _curatorData(2000));
@@ -705,7 +756,11 @@ contract NetHookTest is Test, Deployers {
         assertTrue(hook.registered(id, _pkFor(3000, 3400, bytes32(uint256(201)))));
         // Full removal of one frees a slot.
         modifyLiquidityRouter.modifyLiquidity(
-            key, ModifyLiquidityParams({tickLower: -3000, tickUpper: -2600, liquidityDelta: -1e18, salt: bytes32(uint256(100))}), ""
+            key,
+            ModifyLiquidityParams({
+                tickLower: -3000, tickUpper: -2600, liquidityDelta: -1e18, salt: bytes32(uint256(100))
+            }),
+            ""
         );
         assertEq(hook.rangesOf(id, cur), 3);
         _addFor(cur, 3000, 3400, bytes32(uint256(202)), 1e18);
