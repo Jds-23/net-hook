@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {FullMath} from "v4-core/src/libraries/FullMath.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
+import {LvrMath} from "./LvrMath.sol";
+
+/// @title NetMath
+/// @notice Fixed-point arithmetic for Net's benchmark index and exit fee (fixes/net-v2-spec.md §2.4–2.6).
+/// @dev Units follow v4: per-unit-liquidity growth values are X128, sqrt prices are Q96, and every
+///      value is expressed in token1 (the unit of account) using P̂ = s²/2^192, where s is the rounded-up
+///      sqrt price of the last closed window mean.
+library NetMath {
+    uint256 internal constant Q96 = 1 << 96;
+
+    /// @notice Fee part of the benchmark index increment: ΔFG0·P̂ + ΔFG1, per unit full-range liquidity.
+    /// @dev ΔFG0·P̂ rounds UP (benchmark fees round up, spec §2.5). The sum wraps mod 2^256, like the
+    ///      index itself. Saturates instead of reverting if ΔFG0·P̂ ≥ 2^256 (only reachable with more than
+    ///      2^128 token0 of fees per unit liquidity), so the meter can never revert a swap.
+    function phiFeeIncrement(uint256 dFG0X128, uint256 dFG1X128, uint160 sX96) internal pure returns (uint256 inc) {
+        // Each step multiplies by s/Q96; above 1 it can grow, so check against max·Q96/s first.
+        uint256 lim = sX96 > Q96 ? FullMath.mulDiv(type(uint256).max, Q96, sX96) : type(uint256).max;
+        uint256 b;
+        if (dFG0X128 >= lim) {
+            b = type(uint256).max;
+        } else {
+            uint256 a = FullMath.mulDivRoundingUp(dFG0X128, sX96, Q96);
+            b = a >= lim ? type(uint256).max : FullMath.mulDivRoundingUp(a, sX96, Q96);
+        }
+        unchecked {
+            inc = b + dFG1X128;
+        }
+    }
+
+    /// @notice Token1 value of `x` token0 at P̂ = s²/2^192.
+    function value0(uint256 x, uint160 sX96, bool roundUp) internal pure returns (uint256) {
+        if (roundUp) return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(x, sX96, Q96), sX96, Q96);
+        return FullMath.mulDiv(FullMath.mulDiv(x, sX96, Q96), sX96, Q96);
+    }
+
+    /// @notice Full-range liquidity worth `v` token1 at √P̂ = s/2^96: ℓ = v/(2√P̂), rounded up
+    ///         (a bigger benchmark is the LP-favouring direction for the hurdle).
+    function fullRangeLiquidity(uint256 v, uint160 sX96) internal pure returns (uint128) {
+        uint256 l = FullMath.mulDivRoundingUp(v, Q96, 2 * uint256(sX96));
+        return l > type(uint128).max ? type(uint128).max : uint128(l);
+    }
+
+    /// @notice Exit stub per unit liquidity (spec §2.4): LVR over the unbooked span from the centre of the
+    ///         last closed window to the exit block, duration W/2 + τ. Token1 X128, rounded up.
+    /// @dev Both terms are in ticks² over that span, X64 (enough fraction bits that a 1-unit rounding
+    ///      is < 1e-12 relative even for sub-tick displacements):
+    ///        partial = d²/2^16 · (τ + W/2)/(τ + W/3)    (d = lastTick·256 − lastMeanQ8; E[(x_t − m)²] = σ²(τ + W/3))
+    ///        rate    = rateX32 · (τ + W/2) / 2^32
+    ///      max(partial, rate) removes the exit-timing bias. The price is the arithmetic mean of √P̂ and
+    ///      √P at lastTick + 1 (rounded up).
+    /// @param lastTick block-start tick of the exit block (never live slot0)
+    /// @param tau seconds since the current window started, < W
+    function stubPerL(int24 lastTick, int40 lastMeanQ8, uint256 tau, uint256 W, uint96 rateX32, uint160 sMeanX96)
+        internal
+        pure
+        returns (uint256)
+    {
+        int256 d = int256(lastTick) * 256 - int256(lastMeanQ8);
+        uint256 dm = uint256(d * d); // < 2^58
+        // (τ + W/2)/(τ + W/3) = 3(2τ + W) / (2(3τ + W)); the 2^32/2^16 scale folds into the numerator.
+        // dm·3(2τ+W) < 2^58·2^15; × 2^48 inside mulDiv's 512-bit product.
+        uint256 partialX64 = FullMath.mulDivRoundingUp(dm * 3 * (2 * tau + W), 1 << 48, 2 * (3 * tau + W));
+        uint256 rateSpanX64 = uint256(rateX32) * (2 * tau + W) << 31; // rateX32 · (τ + W/2) · 2^32, exact
+        uint256 m = partialX64 > rateSpanX64 ? partialX64 : rateSpanX64;
+        if (m == 0) return 0;
+        int24 t = lastTick < TickMath.MAX_TICK ? lastTick + 1 : lastTick;
+        uint256 sAvg = (uint256(sMeanX96) + uint256(TickMath.getSqrtPriceAtTick(t)) + 1) >> 1;
+        return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(m, LvrMath.K_X128, 1 << 64), sAvg, Q96);
+    }
+
+    /// @notice Expected LVR per unit liquidity over `secs` at the EWMA rate (spec §2.6), token1 X128, up.
+    function expectedPerL(uint96 rateX32, uint256 secs, uint160 sX96) internal pure returns (uint256) {
+        uint256 x = uint256(rateX32) * secs; // < 2^96 · 2^32
+        if (x == 0) return 0;
+        return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(x, LvrMath.K_X128, 1 << 32), sX96, Q96);
+    }
+
+    /// @notice Token1 value at √P̂ of liquidity `l` on [lo, hi), rounded down (H rounds LP-favouring).
+    function positionValue(uint128 l, int24 lo, int24 hi, uint160 sX96) internal pure returns (uint256) {
+        uint160 sLo = TickMath.getSqrtPriceAtTick(lo);
+        uint160 sHi = TickMath.getSqrtPriceAtTick(hi);
+        uint256 a0;
+        uint256 a1;
+        if (sX96 <= sLo) {
+            a0 = SqrtPriceMath.getAmount0Delta(sLo, sHi, l, false);
+        } else if (sX96 < sHi) {
+            a0 = SqrtPriceMath.getAmount0Delta(sX96, sHi, l, false);
+            a1 = SqrtPriceMath.getAmount1Delta(sLo, sX96, l, false);
+        } else {
+            a1 = SqrtPriceMath.getAmount1Delta(sLo, sHi, l, false);
+        }
+        return value0(a0, sX96, false) + a1;
+    }
+
+    /// @notice Performance fee for withdrawing `lRem` of `lBefore` (spec §2.5), token1, rounded down.
+    /// @param excess net_c − max(net_f, 0) for the whole account
+    /// @param h P&L vs HODL for the whole account
+    /// @param carry negative excess carried forward (≥ 0)
+    /// @param dust H at or below this pays 0
+    /// @return fee PERF · min(φ·E', φ·H) if H > dust and E' > 0, else 0
+    function perfFee(
+        int256 excess,
+        int256 h,
+        uint256 carry,
+        uint16 perfBps,
+        uint128 lRem,
+        uint128 lBefore,
+        uint256 dust
+    ) internal pure returns (uint256 fee) {
+        int256 e = excess - int256(carry);
+        if (e <= 0 || h <= 0 || uint256(h) <= dust) return 0;
+        uint256 m = uint256(e) < uint256(h) ? uint256(e) : uint256(h);
+        fee = FullMath.mulDiv(FullMath.mulDiv(m, lRem, lBefore), perfBps, 10_000);
+    }
+}
