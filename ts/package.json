@@ -1,0 +1,16 @@
+{
+  "name": "net-hook-ts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gen": "pnpm -F @net-hook/sdk gen",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "check": "biome check ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.8",
+    "@types/node": "^24.19.2",
+    "typescript": "5.9.3"
+  }
+}

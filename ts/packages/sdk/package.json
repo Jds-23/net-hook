@@ -1,0 +1,22 @@
+{
+  "name": "@net-hook/sdk",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "gen": "wagmi generate",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "ox": "1.8.19",
+    "viem": "2.58.4"
+  },
+  "devDependencies": {
+    "@wagmi/cli": "2.10.1",
+    "prool": "0.3.0",
+    "vitest": "5.1.1"
+  }
+}
