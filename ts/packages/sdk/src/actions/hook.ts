@@ -38,15 +38,6 @@ export async function getGrowth(client: Client, { hook, poolId }: HookParams) {
 
 type PositionParams = HookParams & { positionKey: Hex }
 
-export function getAccount(client: Client, { hook, poolId, positionKey }: PositionParams) {
-  return readContract(client, {
-    address: hook,
-    abi: netHookAbi,
-    functionName: 'getAccount',
-    args: [poolId, positionKey],
-  })
-}
-
 export function isRegistered(client: Client, { hook, poolId, positionKey }: PositionParams) {
   return readContract(client, {
     address: hook,
@@ -54,14 +45,4 @@ export function isRegistered(client: Client, { hook, poolId, positionKey }: Posi
     functionName: 'registered',
     args: [poolId, positionKey],
   })
-}
-
-export async function getPositionPendingNet(client: Client, { hook, poolId, positionKey }: PositionParams) {
-  const [netC, netF] = await readContract(client, {
-    address: hook,
-    abi: netHookAbi,
-    functionName: 'pendingNet',
-    args: [poolId, positionKey],
-  })
-  return { netC, netF }
 }

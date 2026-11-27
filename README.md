@@ -14,7 +14,8 @@ fees − LVR above a full-range benchmark. The hook is a meter only (no accounts
 | 3c | Invariant run (4.10, 4.8) | done (same branch) |
 | 3d | Unichain Sepolia deploy | deployed 2026-11-21 (see Deployments) |
 | 3e | Demo | todo |
-| #17 | Meter-only hook: per-position accounts, exit fee, ERC6909 payout and the return-delta permission removed | done, tested (needs a redeploy, #18) |
+| #17 | Meter-only hook: per-position accounts, exit fee, ERC6909 payout and the return-delta permission removed | done, tested |
+| #18 | Redeploy of the meter-only hook and the capped vault (#23, #24); SDK and CLI updated | addresses mined and dry-run on a fork; broadcast pending (see Deployments) |
 | ts | TypeScript SDK and `net` CLI (viem, ox, incur), see `ts/README.md` | done (branches `feat/ts-1-scaffold` to `feat/ts-5-docs`) |
 
 ## Run
@@ -25,6 +26,7 @@ forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org         
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org \
   --broadcast --browser --sender <wallet address> --slow                         # browser wallet
 script/deploy7702.sh [keystore account]   # current deployment: keystore EOA, 7702-batched, resumable
+script/smoke7702.sh [keystore account]    # vault smoke: deposit, swap noise, rebalance, withdraw with a curator fee (~1 h 50 min)
 ```
 With `--browser` forge serves a signing page on localhost:9545 and asks the wallet to confirm each of the
 17 transactions in order (`--slow` waits for each receipt). `--sender` must be the connected wallet, so
@@ -35,28 +37,40 @@ pool with background liquidity and a `NetVault` (broadcaster = curator) with a f
 (default 1e15).
 
 ## Deployments
-Unichain Sepolia (chain 1301), 2026-11-23, `script/deploy7702.sh` (`script/Deploy7702.s.sol`), curator /
-deployer `0x7b8D2fFc2d9eAe55142Ac2c8b71845Ae4de0604c`, an EOA delegated with EIP-7702 to `BatchExecutor`
-`0x4843FeAaB1a828Bf2FdDc09DeE008FF982512b6a`. Every contract is created through the CREATE2 factory, in 3
-transactions (executor, delegation + deploys, setup); deploy block 68496985. This deployment is the
-phase-2 hook (per-position accounts, `ExitFeeCharged`, return-delta address bits); the meter-only hook has
-different permission bits, so it needs a new address (#18). The
-2026-11-21 deployment (hook `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81`, old `ExitFee` event) is superseded.
+Unichain Sepolia (chain 1301), meter-only hook (#18), `script/deploy7702.sh` (`script/Deploy7702.s.sol`),
+curator / deployer `0x7b8D2fFc2d9eAe55142Ac2c8b71845Ae4de0604c`, an EOA delegated with EIP-7702 to
+`BatchExecutor` `0x4843FeAaB1a828Bf2FdDc09DeE008FF982512b6a`. Every contract is created through the CREATE2
+factory with EOA-scoped salts, so the addresses below are fixed before the broadcast. The hook's permission
+bits are `0x…1F80` (no `afterRemoveLiquidityReturnDelta`), so it has a new mined address. The mock tokens
+and test routers do not depend on the hook and are reused from the 2026-11-23 deployment; batch A deploys
+only the hook, batch B the vault, the pool and the first deposit (1e20 of each token).
+
+> **Broadcast pending.** The batches and `script/smoke7702.sh` were replayed on an anvil fork of Unichain
+> Sepolia (block 68941329), where the SDK and CLI tests pass. Run `script/deploy7702.sh` and then
+> `script/smoke7702.sh` with the `netdeployer` keystore, and set `deployBlock` in
+> `ts/packages/sdk/src/deployments.ts` to the batch B block.
 
 | Contract | Address |
 |---|---|
 | PoolManager (Uniswap) | `0x00B036B58a818B1BC34d502D3fE730Db729e62AC` |
 | V4Quoter (Uniswap) | `0x56dcd40a3f2d466f48e7f48bdbe5cc9b92ae4472` |
 | StateView (Uniswap) | `0xc199f1072a74d4e905aba1a84d9a45e2546b6222` |
-| NetHook (`minRegisterLiquidity` 1e15) | `0x196cC4B275F7D9778C504C5c815C1Da3aC231F81` |
+| NetHook (meter-only, `minRegisterLiquidity` 1e15) | `0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80` |
 | token0 (NTB, mock) | `0x12546E8fAc640881f5E1bA783Dc0f46b69541D76` |
 | token1 (NTA, mock) | `0xFaAfD49aDE444981A23052b428e14fFe3e986328` |
 | PoolModifyLiquidityTest | `0x4B19b8933D13710F36E058b656862776a450186B` |
 | PoolSwapTest | `0x7d7AC71d302c291C1b9c64f6156Ef87560911375` |
-| NetVault (±2000 ticks, PERF 20%) | `0x76057C0a2D75c43B5e1Ee1A9B08e685126C593cF` |
+| NetVault (±2000 ticks, PERF 20%, `MAX_REBAL_COST_BPS` 50, `MAX_DRIFT_BPS` 50) | `0x66ba7986CdBc123F291D7aE40Fd7e334b3a85b47` |
 
-Pool: 5bp, tick spacing 10, id `0x178c7ee7946ac68474d70342eeb592aa8b9d09c3e668c059c1356dbf04f64c02`,
-background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each token) is registered with the meter.
+Pool: 5bp, tick spacing 10, id `0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30`,
+background liquidity 1e21 on ±60000; the vault's first deposit is registered with the meter.
+
+Superseded (other ABIs; kept in the SDK's `superseded` list for old events only):
+- 2026-11-23, deploy block 68496985: phase-2 hook `0x196cC4B275F7D9778C504C5c815C1Da3aC231F81` (per-position
+  accounts, `ExitFeeCharged`, return-delta bit), vault `0x76057C0a2D75c43B5e1Ee1A9B08e685126C593cF`, pool
+  `0x178c7ee7946ac68474d70342eeb592aa8b9d09c3e668c059c1356dbf04f64c02`.
+- 2026-11-21: hook `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81`, vault `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197`
+  (old `ExitFee` event).
 
 ## Tests
 - `LvrMath.t.sol`: increment vs a Python big-int + 80-digit Decimal oracle (`script/ref/lvr_ref.py`) via ffi;

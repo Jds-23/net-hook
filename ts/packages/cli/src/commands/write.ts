@@ -1,10 +1,20 @@
-import { amount } from '@net-hook/sdk'
+import { amount, vaultErrorMessage } from '@net-hook/sdk'
 import { parseUnits } from 'viem'
 import { z } from 'zod'
 import { net, signerEnv } from '../context.ts'
 import type { NetCli } from '../index.ts'
 
 const tx = { hash: z.string(), status: z.string() }
+
+/** Rethrow a decoded vault revert (Drift, RebalCostTooHigh, ...) as a readable message. */
+async function explain<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send()
+  } catch (e) {
+    const msg = vaultErrorMessage(e)
+    throw msg ? new Error(msg, { cause: e }) : e
+  }
+}
 
 export function registerWrites(cli: NetCli) {
   cli.command('faucet', {
@@ -45,49 +55,51 @@ export function registerWrites(cli: NetCli) {
       const w = await wallet(c.env)
       const lp = { vault: addrs.vault, lp: w.account.address }
       const before = (await client.getLp(lp)).shares
-      const hash = await w.deposit({
-        vault: addrs.vault,
-        token0: addrs.token0,
-        token1: addrs.token1,
-        amount0Max: parseUnits(c.args.amount0, 18),
-        amount1Max: parseUnits(c.args.amount1, 18),
-        minShares: parseUnits(c.options.minShares, 18),
-      })
+      const hash = await explain(() =>
+        w.deposit({
+          vault: addrs.vault,
+          token0: addrs.token0,
+          token1: addrs.token1,
+          amount0Max: parseUnits(c.args.amount0, 18),
+          amount1Max: parseUnits(c.args.amount1, 18),
+          minShares: parseUnits(c.options.minShares, 18),
+        }),
+      )
       const r = await client.waitForTransactionReceipt({ hash })
       const after = (await client.getLp(lp)).shares
       return { hash, status: r.status, shares: amount(fmt, after - before) }
     },
   })
 
-  cli.command('withdraw', {
-    description: 'Redeem vault shares (exit fee is charged on redemption)',
-    args: z.object({ shares: z.string().optional().describe('Shares to redeem') }),
-    options: z.object({
-      all: z.boolean().optional().describe('Redeem all shares'),
-      to: z.string().optional().describe('Recipient (default: signer)'),
-    }),
-    env: signerEnv,
-    output: z.object({ ...tx, shares: z.string(), exitFee: z.string() }),
-    async run(c) {
-      const { client, addrs, fmt, wallet } = net(c.globals)
-      const w = await wallet(c.env)
-      const lp = { vault: addrs.vault, lp: w.account.address }
-      const shares = c.options.all
-        ? (await client.getLp(lp)).shares
-        : c.args.shares
-          ? parseUnits(c.args.shares, 18)
-          : 0n
-      if (shares === 0n) throw new Error('nothing to withdraw: pass <shares> or --all')
-      const { fee } = await client.previewExitFee({ ...lp, shares })
-      const hash = await w.withdraw({
-        vault: addrs.vault,
-        shares,
-        to: c.options.to as `0x${string}` | undefined,
-      })
-      const r = await client.waitForTransactionReceipt({ hash })
-      return { hash, status: r.status, shares: amount(fmt, shares), exitFee: amount(fmt, fee) }
-    },
-  })
+  for (const emergency of [false, true])
+    cli.command(emergency ? 'emergency-withdraw' : 'withdraw', {
+      description: emergency
+        ? 'Redeem vault shares without the drift check (exit fee: the larger of the fees at P̂ and at the live price)'
+        : 'Redeem vault shares (exit fee is charged on redemption; reverts with Drift if the price is off P̂)',
+      args: z.object({ shares: z.string().optional().describe('Shares to redeem') }),
+      options: z.object({
+        all: z.boolean().optional().describe('Redeem all shares'),
+        to: z.string().optional().describe('Recipient (default: signer)'),
+      }),
+      env: signerEnv,
+      output: z.object({ ...tx, shares: z.string(), exitFee: z.string() }),
+      async run(c) {
+        const { client, addrs, fmt, wallet } = net(c.globals)
+        const w = await wallet(c.env)
+        const lp = { vault: addrs.vault, lp: w.account.address }
+        const shares = c.options.all
+          ? (await client.getLp(lp)).shares
+          : c.args.shares
+            ? parseUnits(c.args.shares, 18)
+            : 0n
+        if (shares === 0n) throw new Error('nothing to withdraw: pass <shares> or --all')
+        const { fee } = await client.previewExitFee({ ...lp, shares })
+        const p = { vault: addrs.vault, shares, to: c.options.to as `0x${string}` | undefined }
+        const hash = await explain(() => (emergency ? w.emergencyWithdraw(p) : w.withdraw(p)))
+        const r = await client.waitForTransactionReceipt({ hash })
+        return { hash, status: r.status, shares: amount(fmt, shares), exitFee: amount(fmt, fee) }
+      },
+    })
 
   cli.command('rebalance', {
     description: 'Curator: move the vault to [lo, hi), optionally swapping idle tokens first',
@@ -107,12 +119,14 @@ export function registerWrites(cli: NetCli) {
       if (zeroForOne && oneForZero) throw new Error('pick one of --zero-for-one / --one-for-zero')
       if ((zeroForOne || oneForZero) && !amt) throw new Error('a swap needs --amount')
       const w = await wallet(c.env)
-      const hash = await w.rebalance({
-        vault: addrs.vault,
-        tickLower: c.options.lo,
-        tickUpper: c.options.hi,
-        swap: amt ? { zeroForOne: !oneForZero, amountIn: parseUnits(amt, 18), limitTick } : undefined,
-      })
+      const hash = await explain(() =>
+        w.rebalance({
+          vault: addrs.vault,
+          tickLower: c.options.lo,
+          tickUpper: c.options.hi,
+          swap: amt ? { zeroForOne: !oneForZero, amountIn: parseUnits(amt, 18), limitTick } : undefined,
+        }),
+      )
       const r = await client.waitForTransactionReceipt({ hash })
       return { hash, status: r.status, tickLower: c.options.lo, tickUpper: c.options.hi }
     },

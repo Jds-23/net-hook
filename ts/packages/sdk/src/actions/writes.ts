@@ -90,6 +90,23 @@ export function withdraw(
   })
 }
 
+/**
+ * `withdraw` without the drift check, for when the live price is more than `MAX_DRIFT_BPS` from P̂.
+ * The exit fee is the larger of the fees at P̂ and at the live price.
+ */
+export function emergencyWithdraw(
+  client: WalletClient,
+  { vault, shares, to }: { vault: Address; shares: bigint; to?: Address },
+) {
+  return writeContract(client, {
+    address: vault,
+    abi: netVaultAbi,
+    functionName: 'emergencyWithdraw',
+    args: [shares, to ?? client.account.address],
+    chain: client.chain,
+  })
+}
+
 /** Exact-input swap of idle tokens during a rebalance. `limitTick` bounds the price; default is no bound. */
 export type RebalanceSwap = { zeroForOne: boolean; amountIn: bigint; limitTick?: number }
 
