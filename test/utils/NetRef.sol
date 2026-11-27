@@ -15,8 +15,7 @@ import {NetMath} from "../../src/libraries/NetMath.sol";
 /// @notice Computes net_c, net_f, H and the exit fee for an LP holding liquidity `l` on [lo, hi) from the
 ///         pool's public state and the hook's public meter views only: v4 `feeGrowthInside`, hook
 ///         `lvrGrowthInside`, benchmark index (`phiGNow` + Λ_G), P̂ and the EWMA rate (`closeState`), the
-///         meter (`getMeter`) and `minHold`. It never reads a hook account, `pendingNet` or a hook exit
-///         fee, and never reads NetVault, so NetVault can be tested against it.
+///         meter (`getMeter`) and `minHold`. It never reads NetVault, so NetVault can be tested against it.
 /// @dev Same booking rules as the vault and phase-2 hook: the account is crystallised into segments at
 ///      every `checkpoint`, each segment valued at the P̂ of its checkpoint. Callers checkpoint whenever the
 ///      system under test collects fees (a vault sync), so both value the same fees at the same P̂.

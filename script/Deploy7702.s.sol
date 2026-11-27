@@ -32,7 +32,7 @@ import {BatchExecutor} from "./BatchExecutor.sol";
 ///        cast send 0x4e59b44847b379578588920cA78FbF26c0B4956C $(cat broadcast/7702/executor.hex) --account <acct>
 ///        cast send $EOA $(cat broadcast/7702/batchA.hex) --auth <executor> --account <acct>   # delegate + A
 ///        cast send $EOA $(cat broadcast/7702/batchB.hex) --account <acct>
-///        cast send $EOA $(cat broadcast/7702/smoke.hex) --account <acct>   # optional ExitFeeCharged smoke
+///        cast send $EOA $(cat broadcast/7702/smoke.hex) --account <acct>   # optional register/deregister smoke
 contract Deploy7702 is Script {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
@@ -89,7 +89,6 @@ contract Deploy7702 is Script {
         uint160 flags = uint160(
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG
         );
         (p.hook, p.hookSalt) = _mine(flags, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL)));
         address ta = _c2(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
@@ -191,7 +190,7 @@ contract Deploy7702 is Script {
         assert(i == c.length);
     }
 
-    /// @dev Curated add then remove in one tx: fee 0 (same block), but ExitFeeCharged must fire.
+    /// @dev Registered add then full remove in one tx: the meter must register and deregister the range.
     function _smoke(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
         c = new BatchExecutor.Call[](2);
         bytes32 salt = bytes32(uint256(0x5307e));
@@ -202,7 +201,7 @@ contract Deploy7702 is Script {
                 sig,
                 p.key,
                 ModifyLiquidityParams({tickLower: -1000, tickUpper: 1000, liquidityDelta: 1e18, salt: salt}),
-                abi.encodePacked(bytes1(0x01), abi.encode(p.eoa, uint16(2000)))
+                abi.encodePacked(bytes1(0x01), abi.encode(p.eoa))
             )
         );
         c[1] = _call(
@@ -238,11 +237,14 @@ contract Deploy7702 is Script {
         vm.recordLogs();
         console.log("gas smoke    ", _exec(p.eoa, smoke));
         Vm.Log[] memory logs = vm.getRecordedLogs();
-        bool seen;
+        bool reg;
+        bool dereg;
         for (uint256 i; i < logs.length; i++) {
-            if (logs[i].emitter == p.hook && logs[i].topics[0] == NetHook.ExitFeeCharged.selector) seen = true;
+            if (logs[i].emitter != p.hook) continue;
+            if (logs[i].topics[0] == NetHook.RangeRegistered.selector) reg = true;
+            if (logs[i].topics[0] == NetHook.RangeDeregistered.selector) dereg = true;
         }
-        require(seen, "smoke: no ExitFeeCharged");
+        require(reg && dereg, "smoke: range not registered and deregistered");
     }
 
     function _exec(address eoa, BatchExecutor.Call[] memory c) internal returns (uint256 used) {

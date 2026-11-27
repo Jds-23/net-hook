@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 7702-batched Net deployment on Unichain Sepolia (see script/Deploy7702.s.sol).
 # Usage: script/deploy7702.sh [account]   (default account: netdeployer)
-# Env:   RPC_URL (default https://sepolia.unichain.org), SKIP_SMOKE=1 to skip the ExitFeeCharged smoke tx.
+# Env:   RPC_URL (default https://sepolia.unichain.org), SKIP_SMOKE=1 to skip the register/deregister smoke tx.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -66,13 +66,13 @@ fi
 echo "vault shares: $(cast call "$VAULT" 'balanceOf(address)(uint256)' "$EOA" --rpc-url "$RPC")"
 
 if [[ -z ${SKIP_SMOKE:-} ]]; then
-  send "4/4 smoke: curated add + remove" "$EOA" $OUT/smoke.hex
+  send "4/4 smoke: registered add + remove" "$EOA" $OUT/smoke.hex
   sleep 3
   BLOCK=$(cast block-number --rpc-url "$RPC")
   N=$(cast logs --from-block $((BLOCK - 60)) --address "$HOOK" \
-    'ExitFeeCharged(bytes32,address,int24,int24,bytes32,uint256,uint256,uint256,uint256,int256,int256)' \
+    'RangeDeregistered(bytes32,bytes32,int24,int24)' \
     --rpc-url "$RPC" --json | jq length)
-  [[ $N -gt 0 ]] && echo "ExitFeeCharged seen ($N)" || { echo "no ExitFeeCharged log"; exit 1; }
+  [[ $N -gt 0 ]] && echo "RangeDeregistered seen ($N)" || { echo "no RangeDeregistered log"; exit 1; }
 fi
 
 echo "== done. deploy block ~ $(cast block-number --rpc-url "$RPC") =="

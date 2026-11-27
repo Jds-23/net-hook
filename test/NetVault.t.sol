@@ -7,7 +7,7 @@ import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
 import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
-import {Position} from "v4-core/src/libraries/Position.sol";
+import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
@@ -42,7 +42,6 @@ contract NetVaultTest is Test, Deployers {
         uint160 flags = uint160(
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG
         ) ^ (0x4444 << 144);
         deployCodeTo("NetHook.sol:NetHook", abi.encode(manager, uint128(1)), address(flags));
         hook = NetHook(address(flags));
@@ -109,7 +108,8 @@ contract NetVaultTest is Test, Deployers {
         _deposit(ALICE, 1e20, 1e20);
         bytes32 pk = vault.positionKey();
         assertTrue(hook.registered(id, pk), "registered with the meter");
-        assertEq(hook.getAccount(id, pk).curator, address(0), "no hook account");
+        assertEq(hook.registrant(id, pk), address(vault), "the vault is the registrant");
+        assertEq(hook.rangesOf(id, address(vault)), 1);
         assertGt(vault.liquidity(), 0);
     }
 
@@ -161,8 +161,6 @@ contract NetVaultTest is Test, Deployers {
 
     // ---------------------------------------------------------------- 3a-2: accounts vs the reference model
 
-    bytes32 constant SALT_H = bytes32(uint256(9));
-
     /// @dev ALICE's account in the reference model (test/utils/NetRef.sol): built from pool state and the
     ///      hook's meter views only, independent of NetVault.
     NetRef.Lp refA;
@@ -173,34 +171,21 @@ contract NetVaultTest is Test, Deployers {
 
     /// @dev Deposit `a` into the vault (ALICE) and open the same account in the reference model: the
     ///      liquidity the deposit minted on [VLO, VHI) and the principal ALICE paid.
-    ///      Cross-check while the hook still keeps accounts (#17 removes this): also add the same liquidity
-    ///      on the same range as a direct hook-accounted position, in the same block; returns its key.
-    function _twin(uint256 a) internal returns (bytes32 pkH) {
+    function _twin(uint256 a) internal {
         (uint256 b0, uint256 b1) = _bal(ALICE);
         uint128 l0 = manager.getPositionLiquidity(id, vault.positionKey());
         _deposit(ALICE, a, a);
         uint128 l = manager.getPositionLiquidity(id, vault.positionKey()) - l0;
         (uint256 a0, uint256 a1) = _bal(ALICE);
         refA.deposit(_ctx(), VLO, VHI, l, b0 - a0, b1 - a1);
-
-        modifyLiquidityRouter.modifyLiquidity(
-            key,
-            ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: int256(uint256(l)), salt: SALT_H}),
-            abi.encodePacked(bytes1(0x01), abi.encode(CURATOR, uint16(2000)))
-        );
-        pkH = Position.calculatePositionKey(address(modifyLiquidityRouter), VLO, VHI, SALT_H);
     }
 
-    /// @dev The vault books what the reference model books for ALICE; the reference agrees with the
-    ///      hook-accounted twin (cross-check, removed with the twin in #17).
-    function _assertTwin(bytes32 pkH, uint256 tol) internal view {
+    /// @dev The vault books what the reference model books for ALICE.
+    function _assertTwin(uint256 tol) internal view {
         (int256 vc, int256 vf) = vault.pendingNet(ALICE);
         (int256 rc, int256 rf) = refA.net(_ctx());
         assertApproxEqAbs(vc, rc, tol, "netC vault == reference");
         assertApproxEqAbs(vf, rf, tol, "netF vault == reference");
-        (int256 hc, int256 hf) = hook.pendingNet(id, pkH);
-        assertApproxEqAbs(rc, hc, tol, "netC reference == hook twin");
-        assertApproxEqAbs(rf, hf, tol, "netF reference == hook twin");
     }
 
     function test_account_opensOnDeposit() public {
@@ -216,15 +201,15 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_twin_shortHold() public {
-        bytes32 pkH = _twin(1e20);
+        _twin(1e20);
         _noise(5, 30);
         _step(W, 3e19);
         _step(1, 0);
-        _assertTwin(pkH, 4);
+        _assertTwin(4);
     }
 
     function test_twin_longHold() public {
-        bytes32 pkH = _twin(1e20);
+        _twin(1e20);
         _step(3600, 0);
         _noise(20, 60);
         _step(W, -5e19);
@@ -232,13 +217,13 @@ contract NetVaultTest is Test, Deployers {
         _step(1, 0);
         (int256 vc,) = vault.pendingNet(ALICE);
         assertTrue(vc != 0);
-        _assertTwin(pkH, 4);
+        _assertTwin(4);
     }
 
     /// @dev Differential (spec §4 item 5/6): a one-LP vault books exactly what the reference model books
     ///      for the same liquidity on the same range, under random flow, including vault syncs mid-way.
     function testFuzz_twin_matchesReference(uint256 seed) public {
-        bytes32 pkH = _twin(1e20);
+        _twin(1e20);
         uint256 n = bound(seed % 1000, 3, 15);
         for (uint256 i; i < n; i++) {
             seed = uint256(keccak256(abi.encode(seed, i)));
@@ -247,20 +232,16 @@ contract NetVaultTest is Test, Deployers {
             if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
             if ((seed >> 210) % 4 == 0) {
                 // A vault sync mid-way values the fees collected so far at the P̂ of that moment; make
-                // the reference (and the hook twin) crystallise at the same moment. The twin removes a
-                // negligible 1e9 of L: the test router asserts that a removal returns tokens.
+                // the reference crystallise at the same moment.
                 _deposit(BOB, 1e10, 1e10);
                 refA.checkpoint(_ctx());
-                modifyLiquidityRouter.modifyLiquidity(
-                    key, ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: -1e9, salt: SALT_H}), ""
-                );
             }
         }
         _step(1, 0);
         // BOB's shares are priced at P̂ while his liquidity enters at the live price, which moves ALICE's
         // part of L by (BOB's fraction ≈ 1e-10) × (P̂ vs live gap): far below 1e-9 of the flows. The
-        // reference keeps ALICE's minted L; the twin loses 1e9 of L per sync: both inside the same bound.
-        _assertTwin(pkH, 1e9);
+        // reference keeps ALICE's minted L.
+        _assertTwin(1e9);
     }
 
     // ---------------------------------------------------------------- 3a-3: exit fee
@@ -309,10 +290,9 @@ contract NetVaultTest is Test, Deployers {
         assertEq(c1b, c1);
     }
 
-    /// @dev Noise flow: the vault charges what the reference model charges, within bounds; the reference
-    ///      charges what the hook charges a twin position (cross-check, removed with the twin in #17).
+    /// @dev Noise flow: the vault charges what the reference model charges, within bounds.
     function test_exit_win_matchesReference() public {
-        bytes32 pkH = _twin(1e20);
+        _twin(1e20);
         _step(3600, 0);
         _noise(40, 60);
         _step(W, 0);
@@ -331,20 +311,6 @@ contract NetVaultTest is Test, Deployers {
         assertLe(fee, want, "never above the rule");
         assertApproxEqAbs(fee, want, 3, "split loses only rounding");
         assertLe(fee * 10_000, 2000 * uint256(h), "fee <= PERF * H");
-
-        // Cross-check, hook twin: same liquidity, range, flow; fee paid as ERC6909 claims.
-        uint256 hc0 = manager.balanceOf(CURATOR, currency0.toId());
-        uint256 hc1 = manager.balanceOf(CURATOR, currency1.toId());
-        uint128 lH = manager.getPositionLiquidity(id, pkH);
-        modifyLiquidityRouter.modifyLiquidity(
-            key,
-            ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: -int256(uint256(lH)), salt: SALT_H}),
-            ""
-        );
-        uint256 hookFee = _value(
-            manager.balanceOf(CURATOR, currency0.toId()) - hc0, manager.balanceOf(CURATOR, currency1.toId()) - hc1
-        );
-        assertApproxEqAbs(refFee, hookFee, 8, "reference fee == hook fee");
     }
 
     function test_exit_loss_paysZero() public {
@@ -476,8 +442,12 @@ contract NetVaultTest is Test, Deployers {
     }
 
     /// @dev Spec §2.5 roll option: the curator loses on range A, rolls to range B and wins there. A
-    ///      per-position account opened on B (phase 2) charges B's win alone; the vault's per-LP account
-    ///      nets A's loss first, so it charges less (here: nothing).
+    ///      per-position account opened on B (the phase-2 hook rule, here the reference model on a direct
+    ///      position) charges B's win alone; the vault's per-LP account nets A's loss first, so it charges
+    ///      less (here: nothing).
+    NetRef.Lp refB;
+    bytes32 constant SALT_B = bytes32(uint256(11));
+
     function test_rebalance_rollGaming_perLpBeatsPerPosition() public {
         uint256 sh = _deposit(ALICE, 1e20, 1e20);
         _step(3600, 0);
@@ -488,30 +458,22 @@ contract NetVaultTest is Test, Deployers {
         int24 lo = ((tick - 1500) / 10) * 10;
         int24 hi = ((tick + 1500) / 10) * 10;
         _rebalance(lo, hi, false, -int256(1e18)); // small swap, roll to range B around the new price
-        // Phase-2 comparison: a hook-accounted position opened on B now, same liquidity.
+        // Per-position comparison: a direct position opened on B now, same liquidity, accounted by the
+        // reference model from its own entry (what a phase-2 hook account did).
         uint128 lB = vault.liquidity();
-        bytes32 salt = bytes32(uint256(11));
-        modifyLiquidityRouter.modifyLiquidity(
+        BalanceDelta dB = modifyLiquidityRouter.modifyLiquidity(
             key,
-            ModifyLiquidityParams({tickLower: lo, tickUpper: hi, liquidityDelta: int256(uint256(lB)), salt: salt}),
-            abi.encodePacked(bytes1(0x01), abi.encode(CURATOR, uint16(2000)))
+            ModifyLiquidityParams({tickLower: lo, tickUpper: hi, liquidityDelta: int256(uint256(lB)), salt: SALT_B}),
+            ""
         );
+        refB.deposit(_ctx(), lo, hi, lB, uint256(int256(-dB.amount0())), uint256(int256(-dB.amount1())));
         _step(3600, 0);
         _noise(60, 60); // B wins on fees
         _step(W, 0);
         _step(1, 0);
 
+        (uint256 perPositionFee,,) = refB.exitFee(_ctx(), refB.l);
         (, uint256 vaultFee) = _exit(ALICE, sh);
-        uint256 hc0 = manager.balanceOf(CURATOR, currency0.toId());
-        uint256 hc1 = manager.balanceOf(CURATOR, currency1.toId());
-        modifyLiquidityRouter.modifyLiquidity(
-            key,
-            ModifyLiquidityParams({tickLower: lo, tickUpper: hi, liquidityDelta: -int256(uint256(lB)), salt: salt}),
-            ""
-        );
-        uint256 perPositionFee = _value(
-            manager.balanceOf(CURATOR, currency0.toId()) - hc0, manager.balanceOf(CURATOR, currency1.toId()) - hc1
-        );
         assertGt(perPositionFee, 0, "per-position account charges B's win");
         assertLt(vaultFee, perPositionFee, "per-LP account nets A's loss");
         assertEq(vaultFee, 0);

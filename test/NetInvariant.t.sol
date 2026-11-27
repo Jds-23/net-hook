@@ -22,8 +22,9 @@ import {NetVault} from "../src/NetVault.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 
 /// @notice Spec §4 item 10 (and 8): random swaps, adds, removes, vault deposits / withdrawals /
-///         rebalances and time jumps. Σ fees taken ≤ PERF × Σ φ·max(0, H) at each exit; a swap never
-///         reverts in the meter; the meter's first-touch state stays consistent.
+///         rebalances and time jumps. Σ vault fees taken ≤ PERF × Σ φ·max(0, H) at each exit; direct
+///         removes are never charged (the hook is a meter only); a swap never reverts in the meter; the
+///         meter's first-touch state and the range registration stay consistent.
 /// forge-config: default.invariant.runs = 32
 /// forge-config: default.invariant.depth = 60
 /// forge-config: default.invariant.fail-on-revert = false
@@ -46,6 +47,8 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     uint256 public feeTaken; // token1 at P̂ at each exit
     uint256 public feeBound; // Σ PERF·φ·max(0, H) + rounding slack
     uint256 public exits;
+    uint256 public removes; // direct (non-vault) removals
+    uint256 public claimsMinted; // ERC6909 claims minted to the curator; must stay 0
     uint256 public swapReverts;
     bytes public lastSwapRevert;
     uint256 public calls;
@@ -56,7 +59,6 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         uint160 flags = uint160(
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-                | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG
         ) ^ (0x4444 << 144);
         deployCodeTo("NetHook.sol:NetHook", abi.encode(manager, uint128(1)), address(flags));
         hook = NetHook(address(flags));
@@ -171,7 +173,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         try modifyLiquidityRouter.modifyLiquidity(
             key,
             ModifyLiquidityParams({tickLower: los[i], tickUpper: his[i], liquidityDelta: dl, salt: bytes32(i + 1)}),
-            fresh ? abi.encodePacked(bytes1(0x01), abi.encode(CURATOR, PERF)) : bytes("")
+            fresh ? abi.encodePacked(bytes1(0x01), abi.encode(CURATOR)) : bytes("")
         ) {} catch {}
     }
 
@@ -184,13 +186,6 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         _newBlock(bound(dt, 0, 2000));
         _poke();
         uint128 lRem = uint128(bound(frac, 1, l));
-        int256 h;
-        if (hook.getAccount(id, pk).curator != address(0)) {
-            NetHook.Account memory a = hook.getAccount(id, pk);
-            (uint256 feeC,,,) = hook.pendingTotals(id, pk);
-            uint256 dep = NetMath.value0(a.x0Dep, _sHat(), true) + a.y0Dep;
-            h = int256(NetMath.positionValue(l, a.tickLower, a.tickUpper, _sHat()) + feeC) - int256(dep);
-        }
         uint256 c0 = manager.balanceOf(CURATOR, currency0.toId());
         uint256 c1 = manager.balanceOf(CURATOR, currency1.toId());
         try modifyLiquidityRouter.modifyLiquidity(
@@ -205,12 +200,9 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         ) {} catch {
             return; // the test router asserts a removal returns tokens; dust removals can return 0
         }
-        uint256 fee = _value(
-            manager.balanceOf(CURATOR, currency0.toId()) - c0, manager.balanceOf(CURATOR, currency1.toId()) - c1
-        );
-        feeTaken += fee;
-        feeBound += _bound(lRem, l, h);
-        exits++;
+        claimsMinted += manager.balanceOf(CURATOR, currency0.toId()) - c0;
+        claimsMinted += manager.balanceOf(CURATOR, currency1.toId()) - c1;
+        removes++;
     }
 
     function h_deposit(uint256 who, uint256 amt) external {
@@ -265,8 +257,8 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         emit log_named_uint("fee bound (token1)", feeBound);
     }
 
-    /// @dev The handlers reach the fee path: a winning hold charges both a hook account and a vault LP,
-    ///      within the bound the invariant checks.
+    /// @dev The handlers reach the fee path: a winning hold charges a vault LP within the bound the
+    ///      invariant checks, while the same win on a direct registered position is charged nothing.
     function test_handlers_chargeWithinBound() public {
         this.h_deposit(0, 1e20);
         this.h_add(0, 1e20);
@@ -278,8 +270,10 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         uint256 afterVault = feeTaken;
         assertGt(afterVault, 0, "vault LP charged");
         this.h_remove(0, type(uint256).max, 1);
-        assertGt(feeTaken, afterVault, "hook account charged");
-        assertEq(exits, 2);
+        assertEq(feeTaken, afterVault, "direct position not charged");
+        assertEq(removes, 1);
+        assertEq(claimsMinted, 0);
+        assertEq(exits, 1);
         assertLe(feeTaken, feeBound);
     }
 
@@ -307,13 +301,28 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         if (vault.totalSupply() == 0) assertEq(vault.liquidity(), 0);
     }
 
-    function invariant_accountsTrackPositions() public view {
+    function invariant_hookTakesNothing() public view {
+        assertEq(claimsMinted, 0, "no ERC6909 fee on a direct remove");
+        for (uint256 c; c < 2; c++) {
+            Currency cur = c == 0 ? currency0 : currency1;
+            assertEq(cur.balanceOf(address(hook)), 0, "hook holds no tokens");
+            assertEq(manager.balanceOf(address(hook), cur.toId()), 0, "hook holds no claims");
+        }
+    }
+
+    function invariant_registrationTracksPositions() public view {
+        uint256 live;
         for (uint256 i; i < 3; i++) {
             bytes32 pk = _pk(i);
-            if (manager.getPositionLiquidity(id, pk) == 0) {
-                assertEq(hook.getAccount(id, pk).curator, address(0), "no account without liquidity");
-                assertFalse(hook.registered(id, pk), "deregistered");
+            if (manager.getPositionLiquidity(id, pk) == 0) assertFalse(hook.registered(id, pk), "deregistered");
+            if (hook.registered(id, pk)) {
+                assertEq(hook.registrant(id, pk), CURATOR, "hookData registrant");
+                live++;
             }
         }
+        assertEq(hook.rangesOf(id, CURATOR), live, "cap counts live ranges");
+        bytes32 vpk = vault.positionKey();
+        if (vault.liquidity() == 0) assertFalse(hook.registered(id, vpk), "empty vault deregistered");
+        assertEq(hook.rangesOf(id, address(vault)), hook.registered(id, vpk) ? 1 : 0, "vault uses one slot");
     }
 }
