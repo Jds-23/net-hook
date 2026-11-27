@@ -6,6 +6,8 @@ export type Deployment = {
   poolManager: Address
   hook: Address
   vault: Address
+  /** `NetAccountant` of the vault (CREATE from the vault, nonce 1): per-LP accounts and exit fee. */
+  accountant: Address
   token0: Address
   token1: Address
   poolId: Hex
@@ -25,7 +27,8 @@ export const deployments = {
     chainId: unichainSepolia.id,
     poolManager: '0x00B036B58a818B1BC34d502D3fE730Db729e62AC',
     hook: '0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80',
-    vault: '0x66ba7986CdBc123F291D7aE40Fd7e334b3a85b47',
+    vault: '0x64390Af2eE998E3A08BFE3e762A98a0a0dbea339',
+    accountant: '0x9C82F878b0DA97657d3b9A5B188f06def3BF56B2',
     token0: '0x12546E8fAc640881f5E1bA783Dc0f46b69541D76',
     token1: '0xFaAfD49aDE444981A23052b428e14fFe3e986328',
     poolId: '0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30',

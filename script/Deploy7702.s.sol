@@ -53,6 +53,7 @@ contract Deploy7702 is Script {
         address lpRouter;
         address swapRouter;
         address vault;
+        address accountant; // created by the vault constructor (CREATE, nonce 1)
         PoolKey key;
     }
 
@@ -104,6 +105,7 @@ contract Deploy7702 is Script {
             hooks: IHooks(p.hook)
         });
         p.vault = _c2(_salt(p, "vault"), _vaultCode(p));
+        p.accountant = vm.computeCreateAddress(p.vault, 1);
     }
 
     /// @dev HookMiner.find, minus its "no code yet" filter: the first matching salt is stable across
@@ -250,6 +252,8 @@ contract Deploy7702 is Script {
         require(sqrtP == TickMath.getSqrtPriceAtTick(0), "pool not initialised");
         require(NetVault(p.vault).balanceOf(p.eoa) > 0, "no vault shares");
         require(NetVault(p.vault).curator() == p.eoa, "curator");
+        require(address(NetVault(p.vault).accountant()) == p.accountant, "accountant address");
+        require(p.accountant.code.length > 0, "no accountant code");
         vm.recordLogs();
         console.log("gas smoke    ", _exec(p.eoa, smoke));
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -280,6 +284,7 @@ contract Deploy7702 is Script {
         console.log("lpRouter     ", p.lpRouter);
         console.log("swapRouter   ", p.swapRouter);
         console.log("NetVault     ", p.vault);
+        console.log("NetAccountant", p.accountant);
         console.log("poolId");
         console.logBytes32(PoolId.unwrap(p.key.toId()));
     }

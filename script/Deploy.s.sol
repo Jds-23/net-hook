@@ -106,6 +106,7 @@ contract Deploy is Script {
         console.log("lpRouter     ", address(o.lpRouter));
         console.log("swapRouter   ", address(o.swapRouter));
         console.log("NetVault     ", address(o.vault));
+        console.log("NetAccountant", address(o.vault.accountant()));
         console.log("vault shares ", o.vault.balanceOf(msg.sender));
     }
 }

@@ -64,7 +64,7 @@ Amounts are decimal strings in token units (18 decimals). With `--raw`, they are
 |---|---|
 | `--rpc-url` | `https://sepolia.unichain.org` |
 | `--hook` | `0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80` |
-| `--vault` | `0x66ba7986CdBc123F291D7aE40Fd7e334b3a85b47` |
+| `--vault` | `0x64390Af2eE998E3A08BFE3e762A98a0a0dbea339` |
 | `--private-key` | `PRIVATE_KEY` env |
 | `--account` | none. Names a Foundry keystore in `~/.foundry/keystores`. |
 | `--raw` | off |
@@ -97,9 +97,10 @@ Each action is also a standalone function that takes the client as its first arg
 | Action | Contract | Returns |
 |---|---|---|
 | `getMeter`, `getMeanTick`, `getPhiG`, `getCloseState`, `getGrowth` | `NetHook` | Meter state for `poolId` |
-| `isRegistered` | `NetHook` | Whether one `positionKey` is registered with the meter. The hook keeps no per-position accounts; LP accounting is in `NetVault`. |
-| `getVault` | `NetVault` | Range, curator, `perfBps`, `maxRebalCostBps`, `maxDriftBps`, `poolId`, idle balances, liquidity, total supply, total value |
-| `getLp`, `getPendingTotals`, `getPendingNet`, `previewExitFee` | `NetVault` | State for one LP |
+| `isRegistered` | `NetHook` | Whether one `positionKey` is registered with the meter. The hook keeps no per-position accounts; LP accounting is in the vault's `NetAccountant`. |
+| `getVault` | `NetVault` | Range, curator, `perfBps`, `maxRebalCostBps`, `maxDriftBps`, `poolId`, idle balances, liquidity, total supply, total value, `accountant` |
+| `getAccountant` | `NetVault` | The vault's `NetAccountant` address (also `Deployment.accountant`) |
+| `getLp`, `getPendingTotals`, `getPendingNet`, `previewExitFee` | `NetAccountant` (shares from `NetVault`) | State for one LP. Take `{ vault, lp }`; pass `accountant` too to skip the `vault.accountant()` read. |
 | `getHistory`, `watchEvents` | both | Decoded events, as in the CLI |
 | `deposit`, `withdraw`, `emergencyWithdraw`, `rebalance` | `NetVault` | Transaction hash |
 | `mint` | mock ERC-20 | Transaction hash |

@@ -15,6 +15,7 @@ export function netActions() {
     getGrowth: ((p) => hook.getGrowth(client, p)) as Bind<typeof hook.getGrowth>,
     isRegistered: ((p) => hook.isRegistered(client, p)) as Bind<typeof hook.isRegistered>,
     getVault: ((p) => vault.getVault(client, p)) as Bind<typeof vault.getVault>,
+    getAccountant: ((p) => vault.getAccountant(client, p)) as Bind<typeof vault.getAccountant>,
     getLp: ((p) => vault.getLp(client, p)) as Bind<typeof vault.getLp>,
     getPendingTotals: ((p) => vault.getPendingTotals(client, p)) as Bind<typeof vault.getPendingTotals>,
     getPendingNet: ((p) => vault.getPendingNet(client, p)) as Bind<typeof vault.getPendingNet>,

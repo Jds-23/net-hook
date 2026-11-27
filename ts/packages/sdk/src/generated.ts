@@ -1,4 +1,184 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// NetAccountant
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+export const netAccountantAbi = [
+  {
+    type: 'constructor',
+    inputs: [
+      {
+        name: '_poolManager',
+        internalType: 'contract IPoolManager',
+        type: 'address',
+      },
+      { name: '_hook', internalType: 'contract NetHook', type: 'address' },
+      { name: '_id', internalType: 'PoolId', type: 'bytes32' },
+      { name: '_perfBps', internalType: 'uint16', type: 'uint16' },
+    ],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: 'lp', internalType: 'address', type: 'address' }],
+    name: 'getLp',
+    outputs: [
+      {
+        name: '',
+        internalType: 'struct NetAccountant.Lp',
+        type: 'tuple',
+        components: [
+          { name: 'entryTs', internalType: 'uint32', type: 'uint32' },
+          { name: 'lF', internalType: 'uint128', type: 'uint128' },
+          { name: 'snapFee', internalType: 'uint256', type: 'uint256' },
+          { name: 'snapLvr', internalType: 'uint256', type: 'uint256' },
+          { name: 'snapLsec', internalType: 'uint256', type: 'uint256' },
+          { name: 'snapCost', internalType: 'uint256', type: 'uint256' },
+          { name: 'phiFeeSnapX128', internalType: 'uint256', type: 'uint256' },
+          {
+            name: 'lvrGlobalSnapX128',
+            internalType: 'uint256',
+            type: 'uint256',
+          },
+          { name: 'accFeeC', internalType: 'uint256', type: 'uint256' },
+          { name: 'accLvrC', internalType: 'uint256', type: 'uint256' },
+          { name: 'accLsecC', internalType: 'uint256', type: 'uint256' },
+          { name: 'accCostC', internalType: 'uint256', type: 'uint256' },
+          { name: 'accFeeF', internalType: 'uint256', type: 'uint256' },
+          { name: 'accLvrF', internalType: 'uint256', type: 'uint256' },
+          { name: 'hwmCarry', internalType: 'uint256', type: 'uint256' },
+          { name: 'x0Dep', internalType: 'uint256', type: 'uint256' },
+          { name: 'y0Dep', internalType: 'uint256', type: 'uint256' },
+        ],
+      },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'hook',
+    outputs: [{ name: '', internalType: 'contract NetHook', type: 'address' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'id',
+    outputs: [{ name: '', internalType: 'PoolId', type: 'bytes32' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: 'lp', internalType: 'address', type: 'address' },
+      { name: 'x0', internalType: 'uint256', type: 'uint256' },
+      { name: 'y0', internalType: 'uint256', type: 'uint256' },
+      { name: 's', internalType: 'uint160', type: 'uint160' },
+      { name: 'shOld', internalType: 'uint256', type: 'uint256' },
+    ],
+    name: 'onDeposit',
+    outputs: [{ name: 'lF', internalType: 'uint128', type: 'uint128' }],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: 'lp', internalType: 'address', type: 'address' },
+      { name: 'shares', internalType: 'uint256', type: 'uint256' },
+      { name: 'sh', internalType: 'uint256', type: 'uint256' },
+      {
+        name: 'px',
+        internalType: 'struct NetAccountant.Prices',
+        type: 'tuple',
+        components: [
+          { name: 's', internalType: 'uint160', type: 'uint160' },
+          { name: 'v', internalType: 'uint256', type: 'uint256' },
+          { name: 'sLive', internalType: 'uint160', type: 'uint160' },
+          { name: 'vLive', internalType: 'uint256', type: 'uint256' },
+        ],
+      },
+    ],
+    name: 'onWithdraw',
+    outputs: [
+      { name: 'fee', internalType: 'uint256', type: 'uint256' },
+      { name: 'excess', internalType: 'int256', type: 'int256' },
+      { name: 'h', internalType: 'int256', type: 'int256' },
+    ],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: 'lp', internalType: 'address', type: 'address' }],
+    name: 'pendingNet',
+    outputs: [
+      { name: 'netC', internalType: 'int256', type: 'int256' },
+      { name: 'netF', internalType: 'int256', type: 'int256' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [{ name: 'lp', internalType: 'address', type: 'address' }],
+    name: 'pendingTotals',
+    outputs: [
+      {
+        name: 't',
+        internalType: 'struct NetAccountant.Totals',
+        type: 'tuple',
+        components: [
+          { name: 'feeC', internalType: 'uint256', type: 'uint256' },
+          { name: 'lvrC', internalType: 'uint256', type: 'uint256' },
+          { name: 'costC', internalType: 'uint256', type: 'uint256' },
+          { name: 'feeF', internalType: 'uint256', type: 'uint256' },
+          { name: 'lvrF', internalType: 'uint256', type: 'uint256' },
+        ],
+      },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'perfBps',
+    outputs: [{ name: '', internalType: 'uint16', type: 'uint16' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'poolManager',
+    outputs: [
+      { name: '', internalType: 'contract IPoolManager', type: 'address' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: 'lp', internalType: 'address', type: 'address' },
+      { name: 'shares', internalType: 'uint256', type: 'uint256' },
+    ],
+    name: 'previewExitFee',
+    outputs: [
+      { name: 'fee', internalType: 'uint256', type: 'uint256' },
+      { name: 'excess', internalType: 'int256', type: 'int256' },
+      { name: 'h', internalType: 'int256', type: 'int256' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'vault',
+    outputs: [
+      { name: '', internalType: 'contract INetVaultState', type: 'address' },
+    ],
+    stateMutability: 'view',
+  },
+  { type: 'error', inputs: [], name: 'NotVault' },
+] as const
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // NetHook
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -754,6 +934,15 @@ export const netVaultAbi = [
   },
   {
     type: 'function',
+    inputs: [],
+    name: 'accountant',
+    outputs: [
+      { name: '', internalType: 'contract NetAccountant', type: 'address' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
     inputs: [
       { name: '', internalType: 'address', type: 'address' },
       { name: '', internalType: 'address', type: 'address' },
@@ -816,42 +1005,6 @@ export const netVaultAbi = [
       { name: 'amount1', internalType: 'uint256', type: 'uint256' },
     ],
     stateMutability: 'nonpayable',
-  },
-  {
-    type: 'function',
-    inputs: [{ name: 'lp', internalType: 'address', type: 'address' }],
-    name: 'getLp',
-    outputs: [
-      {
-        name: '',
-        internalType: 'struct NetVault.Lp',
-        type: 'tuple',
-        components: [
-          { name: 'entryTs', internalType: 'uint32', type: 'uint32' },
-          { name: 'lF', internalType: 'uint128', type: 'uint128' },
-          { name: 'snapFee', internalType: 'uint256', type: 'uint256' },
-          { name: 'snapLvr', internalType: 'uint256', type: 'uint256' },
-          { name: 'snapLsec', internalType: 'uint256', type: 'uint256' },
-          { name: 'snapCost', internalType: 'uint256', type: 'uint256' },
-          { name: 'phiFeeSnapX128', internalType: 'uint256', type: 'uint256' },
-          {
-            name: 'lvrGlobalSnapX128',
-            internalType: 'uint256',
-            type: 'uint256',
-          },
-          { name: 'accFeeC', internalType: 'uint256', type: 'uint256' },
-          { name: 'accLvrC', internalType: 'uint256', type: 'uint256' },
-          { name: 'accLsecC', internalType: 'uint256', type: 'uint256' },
-          { name: 'accCostC', internalType: 'uint256', type: 'uint256' },
-          { name: 'accFeeF', internalType: 'uint256', type: 'uint256' },
-          { name: 'accLvrF', internalType: 'uint256', type: 'uint256' },
-          { name: 'hwmCarry', internalType: 'uint256', type: 'uint256' },
-          { name: 'x0Dep', internalType: 'uint256', type: 'uint256' },
-          { name: 'y0Dep', internalType: 'uint256', type: 'uint256' },
-        ],
-      },
-    ],
-    stateMutability: 'view',
   },
   {
     type: 'function',
@@ -923,36 +1076,6 @@ export const netVaultAbi = [
   },
   {
     type: 'function',
-    inputs: [{ name: 'lp', internalType: 'address', type: 'address' }],
-    name: 'pendingNet',
-    outputs: [
-      { name: 'netC', internalType: 'int256', type: 'int256' },
-      { name: 'netF', internalType: 'int256', type: 'int256' },
-    ],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
-    inputs: [{ name: 'lp', internalType: 'address', type: 'address' }],
-    name: 'pendingTotals',
-    outputs: [
-      {
-        name: 't',
-        internalType: 'struct NetVault.Totals',
-        type: 'tuple',
-        components: [
-          { name: 'feeC', internalType: 'uint256', type: 'uint256' },
-          { name: 'lvrC', internalType: 'uint256', type: 'uint256' },
-          { name: 'costC', internalType: 'uint256', type: 'uint256' },
-          { name: 'feeF', internalType: 'uint256', type: 'uint256' },
-          { name: 'lvrF', internalType: 'uint256', type: 'uint256' },
-        ],
-      },
-    ],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
     inputs: [],
     name: 'perfBps',
     outputs: [{ name: '', internalType: 'uint16', type: 'uint16' }],
@@ -987,20 +1110,6 @@ export const netVaultAbi = [
     inputs: [],
     name: 'positionKey',
     outputs: [{ name: '', internalType: 'bytes32', type: 'bytes32' }],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
-    inputs: [
-      { name: 'lp', internalType: 'address', type: 'address' },
-      { name: 'shares', internalType: 'uint256', type: 'uint256' },
-    ],
-    name: 'previewExitFee',
-    outputs: [
-      { name: 'fee', internalType: 'uint256', type: 'uint256' },
-      { name: 'excess', internalType: 'int256', type: 'int256' },
-      { name: 'h', internalType: 'int256', type: 'int256' },
-    ],
     stateMutability: 'view',
   },
   {

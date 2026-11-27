@@ -147,6 +147,16 @@ Costs are EIP-2929/2200. The `slot0` read is warm in both cases, because PoolMan
 
 **Split (epic #14).** `NetHook` is a public meter only: it keeps per-pool and per-tick state (§2.2 down to `TickOut` and the registration bitmap), the benchmark index Φ_G and the views over them. It keeps no per-LP or per-position account, charges no fee and has no return-delta permission, so it cannot move LP funds. All accounting (§2.4 entry and stub booking, §2.5 per-LP account and exit fee, §2.6) lives in `NetVault`, which reads the hook's views. A direct position can register with the meter but is never charged a fee.
 
+**Contracts (#32).** Three contracts, no proxies:
+
+| Contract | Holds | Code (runtime / initcode) |
+|---|---|---|
+| `NetHook` | the meter: per-pool and per-tick state, Φ_G, registration; views only for the others | 14,310 / 15,068 B |
+| `NetVault` | shares (non-transferable ERC20), the v4 position and unlock callback, the per-share indices (`_sync`), rebalance and its cost cap, the drift guard, `emergencyWithdraw`, the fee split and payout, all events (`Deposited`, `Withdrawn`, `Rebalanced`, `ExitFee`) | 16,263 / 32,430 B |
+| `NetAccountant` | per-LP accounts (`Lp`), checkpoint, top-up merge, totals, short-hold rule, exit fee (incl. the emergency worse-of), partial-exit scaling, and the LP views `getLp`, `pendingTotals`, `pendingNet`, `previewExitFee` | 13,460 / 13,960 B |
+
+The vault creates its accountant in its constructor (CREATE from the vault, nonce 1, so the address follows from the vault's), and only the vault can call the accountant's two mutators. `onDeposit(lp, x0, y0, √P̂, shOld) → ℓ_f` runs after the mint, where the vault used to book the account. `onWithdraw(lp, shares, sh, (√P̂, V(P̂), √p_live, V(p_live))) → (fee, excess, H)` runs after the sync and the drift check, before the redemption and the burn. It checkpoints, books the fee, and then scales or closes the account. A live price of 0 means a guarded withdraw. The accountant reads the rest from the vault's getters (`idx`, `liquidity`, ticks, `totalSupply`, `balanceOf`, the range snapshots, `totalValue`) and from the hook. At both call points these getters return what the vault's internal code read before the split. The split was a pure move: the rules, rounding, order and events are unchanged, and a fixed scenario gives the same outcomes to the wei as before (`test/NetAccountant.t.sol`). The split brought NetVault from 24,374 B (202 B under EIP-170) down to 16,263 B. It costs ≈ 0.5–1% gas on deposit and withdraw (one external call and the getter reads), and nothing on rebalance.
+
 ### 2.1 Parameters
 
 | Parameter | Value | Source / reason |
@@ -188,7 +198,7 @@ mapping(int16 => uint256) regBitmap;        // TickBitmap of registered ticks (c
 mapping(int24 => uint32)  regRefs;          // refcount, like liquidityGross
 struct TickOut { uint256 lvrOutsideX128; uint64 secondsOutside; }   // 2 slots per registered tick
 
-// NetVault, not the hook:
+// NetAccountant (for NetVault), not the hook:
 struct Account {               // per LP account (vault-level, never per position)
     uint128 lF;                // benchmark full-range liquidity ℓ_f
     uint256 phiSnapX128;
@@ -284,7 +294,7 @@ stubPerL      = mulDivRoundingUp(max(partialTicks2, rateTicks2) · K_X128, (last
 ```
 Here ΔFG is the change in `feeGrowthGlobal0/1X128` since `fg*LastX128`, and ΔΛ_G is the change in `lvrGrowthGlobalX128`.
 
-**Per LP account** (attribution-gaming §4), kept by `NetVault`:
+**Per LP account** (attribution-gaming §4), kept by `NetAccountant` for `NetVault`:
 - **Deposit.** `accruedF += ℓ_f·(Φ_G − Φ_snap)`, then `Φ_snap = Φ_G`, then `ℓ_f += V/(2·√P̂)`, where V is the deposit value at P̂. Also add to `x0Dep`/`y0Dep`.
 - **Top-up (weighted-average merge, #22).** An existing LP deposits again. No fee is charged at deposit. Accrue the account at its old shares, which moves every entry snapshot to the current index. That is the share-weighted mean `snap = Σ sᵢ·snapᵢ / Σ sᵢ`, with no rounding from the blend. The curator side (fees, LVR, L·s, cost) is linear in shares and stays cumulative. The benchmark enters E' only through the nonlinear hurdle `max(net_f, 0)`, so it is crystallised: `hwmCarry += max(accruedF, 0)`, then `accruedF = 0`. This step is skipped while `ts − entryTs < MIN_HOLD`, because the short-hold rule books the benchmark over the whole hold. The rule makes E' additive across the merge: `E'(exit) = E'(merge) + excess of the merged account since the merge`. A top-up therefore neither forgives nor deepens an existing deficit, and a loss has to be earned back before any fee. The carry is absolute: the new lot brings none, and the new shares do not dilute the old carry. `entryTs` stays at the first deposit. Principal and `ℓ_f` add up.
 - **Withdraw fraction φ (HWM carry across partial withdrawals).** Accrue as above. Crystallise φ of everything, then scale `ℓ_f`, `accruedF`, `x0Dep`, `y0Dep` and `hwmCarry` by (1 − φ), with `hwmCarry' = ⌈hwmCarry·(1 − φ)⌉`. The account is never reset, so the remaining shares keep their part of the deficit (negative E') in the scaled accruals and carry. A later exit of the rest pays (1 − φ) of what one exit of the whole account would, within rounding. Resetting at a partial exit would make the fee depend on the path through the hurdle and the HODL cap.
@@ -293,7 +303,7 @@ Here ΔFG is the change in `feeGrowthGlobal0/1X128` since `fg*LastX128`, and Δ�
 - **Drift guard (#24).** Shares are priced at P̂ while liquidity enters and leaves at the live price, so a gap between the two moves value between the depositor (or withdrawer) and the other LPs. `deposit` and `withdraw` revert with `Drift()` if `|p/P̂ − 1| > MAX_DRIFT_BPS`, where p is the live pool price, read after the vault's own poke (which may close a window and move P̂). `MAX_DRIFT_BPS` is an immutable set at deployment (default 50, at most 1,000). The check is on price, computed from the sqrt prices s = √p and ŝ = √P̂: `|p/P̂ − 1| = |s − ŝ|·(s + ŝ)/ŝ²`, and the vault reverts unless `⌈|s − ŝ|·(s + ŝ)/ŝ⌉·10⁴ ≤ MAX_DRIFT_BPS·ŝ`. The division rounds up, so the check rounds toward reverting. `|s − ŝ| > ŝ` (p/P̂ > 4) reverts early, which also bounds the `mulDiv`.
 - **Emergency exit (#24).** `emergencyWithdraw` is `withdraw` without the drift check, so a stale P̂ or a stuck or manipulated pool cannot lock LPs in. The tokens out are the same pro-rata share of the position and idle balances; an in-kind redemption does not move value between LPs at any price. Only the exit fee depends on the price, and it is charged at the worse of the two prices for the LP: `fee = max(fee(P̂), fee(live))`, each computed with H (and the HODL basis) at that price, and split over the tokens at P̂. The emitted `ExitFee` carries the excess and H that were charged. The path is never cheaper than the guarded exit, and at p = P̂ it is the same.
 
-**Exit fee** (`NetVault`, on redemption). Every product goes through `mulDiv`. Rounding: curator fees round down, benchmark fees round up, LVR and stubs round up.
+**Exit fee** (`NetAccountant`, booked when `NetVault` redeems; the vault splits and pays it). Every product goes through `mulDiv`. Rounding: curator fees round down, benchmark fees round up, LVR and stubs round up.
 
 ```
 net_c   = L_c·[ΔfeeInside1X128 + ΔfeeInside0X128·P̂  −  ΔlvrInside_c − stubPerL·in_c ] >> 128       // int256

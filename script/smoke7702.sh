@@ -15,7 +15,7 @@ RPC="${RPC_URL:-https://sepolia.unichain.org}"
 ROUNDS="${ROUNDS:-40}"
 EOA="${EOA:-0x7b8D2fFc2d9eAe55142Ac2c8b71845Ae4de0604c}"
 HOOK="${HOOK:-0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80}"
-VAULT="${VAULT:-0x66ba7986CdBc123F291D7aE40Fd7e334b3a85b47}"
+VAULT="${VAULT:-0x64390Af2eE998E3A08BFE3e762A98a0a0dbea339}"
 T0=0x12546E8fAc640881f5E1bA783Dc0f46b69541D76
 T1=0xFaAfD49aDE444981A23052b428e14fFe3e986328
 LP_ROUTER=0x4B19b8933D13710F36E058b656862776a450186B
@@ -82,7 +82,8 @@ REBAL_TX=$LAST_TX
 
 SHARES=$(cast call "$VAULT" "balanceOf(address)(uint256)" "$EOA" --rpc-url "$RPC" | awk '{print $1}')
 HALF=$(python3 -c "print($SHARES // 2)")
-echo "preview exit fee (half of $SHARES shares): $(cast call "$VAULT" "previewExitFee(address,uint256)(uint256,int256,int256)" "$EOA" "$HALF" --rpc-url "$RPC" | tr '\n' ' ')"
+ACCOUNTANT=$(cast call "$VAULT" "accountant()(address)" --rpc-url "$RPC")
+echo "preview exit fee (half of $SHARES shares): $(cast call "$ACCOUNTANT" "previewExitFee(address,uint256)(uint256,int256,int256)" "$EOA" "$HALF" --rpc-url "$RPC" | tr '\n' ' ')"
 echo "== withdraw half =="
 send "withdraw" "$VAULT" "withdraw(uint256,address)" "$HALF" "$EOA"
 WITHDRAW_TX=$LAST_TX
