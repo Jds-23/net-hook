@@ -67,6 +67,7 @@ else
   retry has_code "$VAULT" || { echo "no vault code at $VAULT"; exit 1; }
 fi
 echo "vault shares: $(cast call "$VAULT" 'balanceOf(address)(uint256)' "$EOA" --rpc-url "$RPC")"
+echo "accountant: $(cast call "$VAULT" 'accountant()(address)' --rpc-url "$RPC") (expected $(addr NetAccountant))"
 
 if [[ -z ${SKIP_SMOKE:-} ]]; then
   send "4/4 smoke: registered add + remove" "$EOA" $OUT/smoke.hex

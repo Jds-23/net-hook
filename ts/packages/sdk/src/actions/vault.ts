@@ -1,9 +1,22 @@
 import type { Address, Client } from 'viem'
 import { readContract } from 'viem/actions'
-import { netVaultAbi } from '../generated.ts'
+import { netAccountantAbi, netVaultAbi } from '../generated.ts'
 
 type VaultParams = { vault: Address }
-type LpParams = VaultParams & { lp: Address }
+type LpParams = VaultParams & {
+  lp: Address
+  /** The vault's `NetAccountant` (see `Deployment.accountant`); read from `vault.accountant()` when omitted. */
+  accountant?: Address
+}
+
+/** The vault's `NetAccountant`: per-LP accounts, exit fee and the LP previews (#32). */
+export function getAccountant(client: Client, { vault }: VaultParams) {
+  return readContract(client, { address: vault, abi: netVaultAbi, functionName: 'accountant' })
+}
+
+async function accountantOf(client: Client, { vault, accountant }: LpParams) {
+  return accountant ?? getAccountant(client, { vault })
+}
 
 export async function getVault(client: Client, { vault }: VaultParams) {
   const read = <const fn extends VaultGetter>(functionName: fn) =>
@@ -22,6 +35,7 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     totalValue,
     maxRebalCostBps,
     maxDriftBps,
+    accountant,
   ] = await Promise.all([
     read('hook'),
     read('curator'),
@@ -36,6 +50,7 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     read('totalValue'),
     read('MAX_REBAL_COST_BPS'),
     read('MAX_DRIFT_BPS'),
+    read('accountant'),
   ])
   return {
     hook,
@@ -53,6 +68,8 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     maxRebalCostBps,
     /** Max |live price / P̂ − 1| in bps for `deposit` and `withdraw` (`Drift` above it). */
     maxDriftBps,
+    /** `NetAccountant`: per-LP accounts and the exit fee. */
+    accountant,
   }
 }
 
@@ -70,35 +87,39 @@ type VaultGetter =
   | 'totalValue'
   | 'MAX_REBAL_COST_BPS'
   | 'MAX_DRIFT_BPS'
+  | 'accountant'
 
-export async function getLp(client: Client, { vault, lp }: LpParams) {
+export async function getLp(client: Client, p: LpParams) {
   const [account, shares] = await Promise.all([
-    readContract(client, { address: vault, abi: netVaultAbi, functionName: 'getLp', args: [lp] }),
-    readContract(client, { address: vault, abi: netVaultAbi, functionName: 'balanceOf', args: [lp] }),
+    accountantOf(client, p).then((address) =>
+      readContract(client, { address, abi: netAccountantAbi, functionName: 'getLp', args: [p.lp] }),
+    ),
+    readContract(client, { address: p.vault, abi: netVaultAbi, functionName: 'balanceOf', args: [p.lp] }),
   ])
   return { ...account, shares }
 }
 
-export function getPendingTotals(client: Client, { vault, lp }: LpParams) {
-  return readContract(client, { address: vault, abi: netVaultAbi, functionName: 'pendingTotals', args: [lp] })
+export async function getPendingTotals(client: Client, p: LpParams) {
+  const address = await accountantOf(client, p)
+  return readContract(client, { address, abi: netAccountantAbi, functionName: 'pendingTotals', args: [p.lp] })
 }
 
-export async function getPendingNet(client: Client, { vault, lp }: LpParams) {
+export async function getPendingNet(client: Client, p: LpParams) {
   const [netC, netF] = await readContract(client, {
-    address: vault,
-    abi: netVaultAbi,
+    address: await accountantOf(client, p),
+    abi: netAccountantAbi,
     functionName: 'pendingNet',
-    args: [lp],
+    args: [p.lp],
   })
   return { netC, netF }
 }
 
-export async function previewExitFee(client: Client, { vault, lp, shares }: LpParams & { shares: bigint }) {
+export async function previewExitFee(client: Client, p: LpParams & { shares: bigint }) {
   const [fee, excess, h] = await readContract(client, {
-    address: vault,
-    abi: netVaultAbi,
+    address: await accountantOf(client, p),
+    abi: netAccountantAbi,
     functionName: 'previewExitFee',
-    args: [lp, shares],
+    args: [p.lp, p.shares],
   })
   return { fee, excess, h }
 }

@@ -20,6 +20,7 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 
 /// @notice Spec §4 item 10 (and 8): random swaps, adds, removes, vault deposits / withdrawals /
@@ -252,7 +253,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         try vault.deposit(a, a, 0) {
             if (drifted) driftBypass++;
             if (topUp) merged[lp] = true;
-            if (topUp && vault.getLp(lp).hwmCarry > 0) carriesSet++;
+            if (topUp && vault.accountant().getLp(lp).hwmCarry > 0) carriesSet++;
         } catch {}
     }
 
@@ -266,10 +267,10 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         _newBlock(bound(dt, 0, 2000));
         _poke();
         uint256 shares = bound(frac, 1, sh);
-        (,, int256 h) = vault.previewExitFee(lp, shares);
+        (,, int256 h) = vault.accountant().previewExitFee(lp, shares);
         uint256 c0 = currency0.balanceOf(CURATOR);
         uint256 c1 = currency1.balanceOf(CURATOR);
-        uint256 carry = vault.getLp(lp).hwmCarry;
+        uint256 carry = vault.accountant().getLp(lp).hwmCarry;
         if (_withinDrift()) {
             vm.prank(lp);
             vault.withdraw(shares, lp);
@@ -285,7 +286,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
                 emergencyExits++;
             }
         }
-        if (vault.getLp(lp).hwmCarry > carry) carryGrewOnExit++;
+        if (vault.accountant().getLp(lp).hwmCarry > carry) carryGrewOnExit++;
         if (shares == sh) merged[lp] = false;
         uint256 fee = _value(currency0.balanceOf(CURATOR) - c0, currency1.balanceOf(CURATOR) - c1);
         feeTaken += fee;
@@ -383,7 +384,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     function invariant_carryOnlyFromMerges() public view {
         assertEq(carryGrewOnExit, 0, "an exit never raises the carry");
         for (uint256 i; i < 2; i++) {
-            NetVault.Lp memory p = vault.getLp(lps[i]);
+            NetAccountant.Lp memory p = vault.accountant().getLp(lps[i]);
             if (!merged[lps[i]]) assertEq(p.hwmCarry, 0, "no carry without a top-up");
             if (p.entryTs == 0) assertEq(p.hwmCarry, 0, "closed account holds no carry");
         }
