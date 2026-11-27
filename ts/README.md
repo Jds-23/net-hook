@@ -26,7 +26,7 @@ Run these from `ts/`.
 | `pnpm check` | Runs Biome. |
 | `pnpm test` | Runs vitest in both packages against an anvil fork of Unichain Sepolia. |
 | `pnpm net <command>` | Runs the CLI. |
-| `pnpm ui` | Starts the UI dev server. `VITE_RPC_URL` overrides the RPC. |
+| `pnpm ui` | Starts the UI dev server. See [UI](#ui) for the environment. |
 
 The tests fork `https://sepolia.unichain.org` unless `FORK_URL` is set. They fail if the RPC is not reachable.
 
@@ -101,9 +101,25 @@ Each action is also a standalone function that takes the client as its first arg
 | `deposit`, `withdraw`, `rebalance` | `NetVault` | Transaction hash |
 | `mint` | mock ERC-20 | Transaction hash |
 | `ensureAllowance` | ERC-20 | Approval hash, or `undefined` if the allowance was enough |
+| `depositCalls`, `withdrawCall`, `mintCall`, `approveCall` | `NetVault`, ERC-20 | `{ to, data }` calls to batch, for example in a smart-account userOp. `depositCalls` leaves out an approval when the `allowance0` / `allowance1` you pass already covers it. |
 
 `buildSwapParams({ zeroForOne, amountIn, limitTick? })` builds the exact-input `SwapParams` that `rebalance` sends. Without `limitTick`, the price limit is the v4 minimum or maximum. `getSqrtPriceAtTick` is a port of v4 `TickMath.getSqrtPriceAtTick`.
 
 `rebalance` reverts in the client if the signer is not the vault curator.
 
 `deposit` takes an optional `onStep` callback. It reports each approval as `pending`, then `confirmed` with its hash or `skipped` when the allowance already covers it, and reports the deposit as `pending` before and after it is sent. The format helpers (`amount`, `priceAtTick`, `fromX32`, `fromX128`, `trimDecimals`) are exported too.
+
+## UI
+
+`packages/ui` shows the SDK in the browser. It has a sidebar of screens: Meter, Vault and LP read the deployment, and Faucet, Deposit and Withdraw write to it.
+
+Writes come from a demo account, not from a browser wallet. On first load the UI generates a private key and keeps it in `localStorage`. It then delegates that EOA to ZeroDev Kernel v3.3 with EIP-7702. Each action is sent as one userOp, and the ZeroDev paymaster pays the gas. A deposit batches only the approvals it needs, followed by the deposit. The sidebar footer shows the address, a reset button, and a "Get tokens" faucet while both token balances are zero.
+
+> The key sits unencrypted in `localStorage`. It is for testnet demos only.
+
+Copy `packages/ui/.env.example` to `packages/ui/.env` and set the following.
+
+| Variable | Required | Notes |
+|---|---|---|
+| `VITE_ZERODEV_PROJECT_ID` | yes | A ZeroDev project with Unichain Sepolia (1301) enabled and a gas sponsorship policy |
+| `VITE_RPC_URL` | no | Defaults to `https://sepolia.unichain.org` |

@@ -1,79 +1,100 @@
-import { LogOut } from 'lucide-react'
+import { mintCall } from '@net-hook/sdk'
+import { Loader2, RotateCcw } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useConnect, useConnection, useConnectors, useDisconnect, useSwitchChain } from 'wagmi'
+import { parseUnits } from 'viem'
 import { Button } from '@/components/ui/button.tsx'
-import { errorMessage, shortAddr } from '@/lib/format.ts'
+import { useAccount } from '@/lib/account.tsx'
+import { errorMessage } from '@/lib/format.ts'
+import { deployment, useTokenBalances } from '@/lib/net.ts'
+import { useUserOp } from '@/lib/userOp.ts'
 import { chain } from '@/lib/wagmi.ts'
+import { Address } from './Address.tsx'
 
-/** Sidebar footer: connect, show the account, or ask to switch chain. */
-export function ConnectButton() {
-  const { address, chainId, status } = useConnection()
-  const connect = useConnect()
-  const connectors = useConnectors()
-  const disconnect = useDisconnect()
-  const switchChain = useSwitchChain()
+/** Sidebar footer: the 7702 demo account. */
+export function AccountFooter() {
+  const { address, status, error, reset } = useAccount()
 
-  if (status !== 'connected' || !address) {
-    const connector = connectors[0]
+  if (status === 'init')
+    return (
+      <span className="flex items-center gap-2 text-th_base-secondary">
+        <Loader2 className="size-3.5 animate-spin" /> Creating account…
+      </span>
+    )
+
+  if (status === 'error' || !address)
     return (
       <div className="flex flex-col gap-2">
-        <Button
-          className="w-full"
-          disabled={!connector || connect.isPending}
-          onClick={() => connector && connect.mutate({ connector })}
-        >
-          {connect.isPending ? 'Connecting…' : 'Connect wallet'}
+        <p className="break-words text-th_negative text-xs">{error ?? 'No account'}</p>
+        <Button variant="secondary" size="sm" onClick={reset}>
+          Retry
         </Button>
-        {connect.error && <p className="text-th_negative text-xs">{errorMessage(connect.error)}</p>}
       </div>
     )
-  }
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-mono text-th_base" title={address}>
-          {shortAddr(address)}
-        </span>
+      <div className="flex items-center justify-between gap-1 text-th_base">
+        <Address value={address} />
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="Disconnect"
+          aria-label="Reset account"
+          title="Reset account"
           className="text-th_base-secondary"
-          onClick={() => disconnect.mutate()}
+          onClick={() => {
+            if (window.confirm('Reset the demo account? A new key and address are generated.')) reset()
+          }}
         >
-          <LogOut />
+          <RotateCcw />
         </Button>
       </div>
-      {chainId !== chain.id ? (
-        <Button
-          variant="secondary"
-          className="w-full"
-          disabled={switchChain.isPending}
-          onClick={() => switchChain.mutate({ chainId: chain.id })}
-        >
-          Switch to {chain.name}
-        </Button>
-      ) : (
-        <span className="text-th_base-secondary text-xs">{chain.name}</span>
+      <GetTokens />
+      <span className="text-th_base-secondary text-xs">7702 account · {chain.name}</span>
+    </div>
+  )
+}
+
+const FAUCET_AMOUNT = parseUnits('1000', 18)
+
+/** One-click faucet while the account holds neither mock token. */
+function GetTokens() {
+  const { address } = useAccount()
+  const balances = useTokenBalances()
+  const op = useUserOp()
+  const busy = op.state.phase === 'sending' || op.state.phase === 'bundling' || op.state.phase === 'retrying'
+  const empty = balances.data?.every((b) => b === 0n)
+  if (!address || (!empty && !busy)) return null
+  return (
+    <div className="flex flex-col gap-1">
+      <Button
+        size="sm"
+        disabled={busy}
+        onClick={() =>
+          op
+            .send([
+              mintCall({ token: deployment.token0, amount: FAUCET_AMOUNT, to: address }),
+              mintCall({ token: deployment.token1, amount: FAUCET_AMOUNT, to: address }),
+            ])
+            .catch(() => {})
+        }
+      >
+        {busy ? <Loader2 className="animate-spin" /> : null}
+        {busy ? 'Minting…' : 'Get tokens'}
+      </Button>
+      {op.state.phase === 'failed' && (
+        <p className="break-words text-th_negative text-xs">{errorMessage(op.state.error)}</p>
       )}
     </div>
   )
 }
 
-/** Renders `children` (the submit button) only when a write can go through; otherwise says why. */
+/** Renders `children` (the submit button) only when the account is ready. */
 export function WriteGate({ children }: { children: ReactNode }) {
-  const { status, chainId } = useConnection()
-  if (status !== 'connected')
+  const { status } = useAccount()
+  if (status !== 'ready')
     return (
       <Button disabled variant="secondary" className="h-10 w-full">
-        Connect a wallet in the sidebar
-      </Button>
-    )
-  if (chainId !== chain.id)
-    return (
-      <Button disabled variant="secondary" className="h-10 w-full">
-        Switch to {chain.name}
+        {status === 'init' ? 'Creating account…' : 'Account unavailable'}
       </Button>
     )
   return children

@@ -1,3 +1,4 @@
+import { mintCall } from '@net-hook/sdk'
 import { useMutation } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
@@ -5,58 +6,41 @@ import { WriteGate } from '@/components/Connect.tsx'
 import { Details, Row } from '@/components/Details.tsx'
 import { Screen } from '@/components/Screen.tsx'
 import { TokenAmountInput } from '@/components/TokenAmountInput.tsx'
-import { TxSteps, useSteps } from '@/components/TxSteps.tsx'
+import { UserOpStatus } from '@/components/UserOpStatus.tsx'
 import { Button } from '@/components/ui/button.tsx'
+import { useAccount } from '@/lib/account.tsx'
 import { errorMessage, tokens } from '@/lib/format.ts'
-import {
-  deployment,
-  parseAmount,
-  useInvalidateNet,
-  usePublicNet,
-  useTokenBalances,
-  useTokenSymbols,
-  useWalletNet,
-} from '@/lib/net.ts'
+import { deployment, parseAmount, useTokenBalances, useTokenSymbols } from '@/lib/net.ts'
+import { useUserOp } from '@/lib/userOp.ts'
 
 export const Route = createFileRoute('/Faucet')({ component: Faucet })
 
 function Faucet() {
-  const client = usePublicNet()
-  const wallet = useWalletNet()
-  const invalidate = useInvalidateNet()
+  const { address } = useAccount()
   const [s0, s1] = useTokenSymbols()
   const balances = useTokenBalances()
+  const op = useUserOp()
   const [value, setValue] = useState('1000')
   const amount = parseAmount(value)
-  const { steps, reset, update, failPending } = useSteps(STEPS)
 
   const run = useMutation({
     mutationFn: async () => {
-      if (!wallet || !amount) return
-      reset()
-      for (const [id, token] of [
-        ['mint0', deployment.token0],
-        ['mint1', deployment.token1],
-      ] as const) {
-        update(id, { status: 'pending' })
-        const hash = await wallet.mint({ token, amount })
-        update(id, { hash })
-        await client.waitForTransactionReceipt({ hash })
-        update(id, { status: 'confirmed' })
-      }
+      if (!address || !amount) return
+      await op.send([
+        mintCall({ token: deployment.token0, amount, to: address }),
+        mintCall({ token: deployment.token1, amount, to: address }),
+      ])
     },
-    onError: failPending,
-    onSettled: invalidate,
   })
 
-  const labels = { mint0: `Mint ${s0}`, mint1: `Mint ${s1}` }
+  const bal = (i: 0 | 1) => (balances.data ? tokens(balances.data[i] ?? 0n) : undefined)
 
   return (
     <Screen title="Faucet" maxWidth={480}>
-      <Screen.Section title="Wallet">
+      <Screen.Section title="Account">
         <Details>
-          <Row label={s0} value={balances.data ? tokens(balances.data[0] ?? 0n) : wallet ? undefined : '—'} />
-          <Row label={s1} value={balances.data ? tokens(balances.data[1] ?? 0n) : wallet ? undefined : '—'} />
+          <Row label={s0} value={bal(0)} />
+          <Row label={s1} value={bal(1)} />
         </Details>
       </Screen.Section>
       <Screen.Section title="Mint">
@@ -73,15 +57,12 @@ function Faucet() {
               {run.isPending ? 'Minting…' : 'Mint both tokens'}
             </Button>
           </WriteGate>
-          <TxSteps steps={steps.map((s) => ({ ...s, label: labels[s.id as keyof typeof labels] }))} />
-          {run.error && <p className="text-sm text-th_negative">{errorMessage(run.error)}</p>}
+          {run.error && op.state.phase === 'idle' && (
+            <p className="text-sm text-th_negative">{errorMessage(run.error)}</p>
+          )}
+          <UserOpStatus title="Mint" calls={[`mint ${s0}`, `mint ${s1}`]} state={op.state} />
         </form>
       </Screen.Section>
     </Screen>
   )
 }
-
-const STEPS = [
-  { id: 'mint0', label: 'Mint token0' },
-  { id: 'mint1', label: 'Mint token1' },
-]

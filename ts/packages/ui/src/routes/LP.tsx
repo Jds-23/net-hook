@@ -1,11 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useState } from 'react'
 import { isAddress } from 'viem'
-import { useConnection } from 'wagmi'
 import { Details, Row } from '@/components/Details.tsx'
 import { Screen } from '@/components/Screen.tsx'
 import { Input } from '@/components/ui/input.tsx'
 import { Label } from '@/components/ui/label.tsx'
+import { useAccount } from '@/lib/account.tsx'
 import { tokens } from '@/lib/format.ts'
 import { deployment, useNetQuery, usePublicNet, useTokenSymbols } from '@/lib/net.ts'
 
@@ -13,7 +13,7 @@ export const Route = createFileRoute('/LP')({ component: LP })
 
 function LP() {
   const client = usePublicNet()
-  const { address: connected } = useConnection()
+  const { address: connected } = useAccount()
   const [s0, s1] = useTokenSymbols()
   const [input, setInput] = useState('')
   const lp = input ? (isAddress(input) ? input : undefined) : connected
@@ -51,7 +51,7 @@ function LP() {
         </div>
       </Screen.Section>
       {!lp ? (
-        !input && <p className="text-sm text-th_base-secondary">Connect a wallet or paste an LP address.</p>
+        !input && <p className="text-sm text-th_base-secondary">Paste an LP address.</p>
       ) : (
         <>
           {q.error && <p className="text-sm text-th_negative">{q.error.message}</p>}

@@ -1,20 +1,10 @@
-import {
-  type Account,
-  type Address,
-  type Chain,
-  type Client,
-  erc20Abi,
-  type Hex,
-  parseAbi,
-  type Transport,
-} from 'viem'
+import { type Account, type Address, type Chain, type Client, erc20Abi, type Hex, type Transport } from 'viem'
 import { readContract, waitForTransactionReceipt, writeContract } from 'viem/actions'
 import { netVaultAbi } from '../generated.ts'
 import { getSqrtPriceAtTick, MAX_SQRT_PRICE, MIN_SQRT_PRICE } from '../tickMath.ts'
+import { mockErc20Abi } from './calls.ts'
 
 type WalletClient = Client<Transport, Chain | undefined, Account>
-
-const mockErc20Abi = parseAbi(['function mint(address to, uint256 value)'])
 
 /** Approve `spender` for exactly `amount` when the current allowance is short; waits for the receipt. */
 export async function ensureAllowance(
