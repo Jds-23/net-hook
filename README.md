@@ -70,8 +70,10 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
   window close, gas per crossing.
 - `NetVault.t.sol` (phase 3a): meter-only registration (no hook account), round trip, non-transferable
   shares, fees collected to idle, pro-rata shares; **differential fuzz**: a one-LP vault books the same
-  net_c / net_f as a hook-accounted twin position (same L, range, flow, checkpoints); exit fee equals the
-  twin's; same-block, never-in-range and loss pay 0; partial == full; a late entrant is charged on its own
+  net_c / net_f as a test-only reference model (`test/utils/NetRef.sol`, built from v4 `feeGrowthInside`
+  and the hook's meter views only: benchmark index, `lvrGrowthInside`, P̂, stub, expected LVR) for the same
+  L, range, flow and checkpoints; exit fee, excess and H equal the reference's; the reference is
+  cross-checked against a hook-accounted twin position while the hook still keeps accounts; same-block, never-in-range and loss pay 0; partial == full; a late entrant is charged on its own
   H; fuzzed rule bounds with two LPs; rebalance books the swap cost exactly, re-registers ranges and keeps
   ℓ_f; roll-gaming: a per-position account on the new range charges its win, the vault's per-LP account
   nets the earlier loss and charges 0.

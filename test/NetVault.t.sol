@@ -17,8 +17,10 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
+import {NetRef} from "./utils/NetRef.sol";
 
 contract NetVaultTest is Test, Deployers {
+    using NetRef for NetRef.Lp;
     using PoolIdLibrary for PoolKey;
     using StateLibrary for *;
     using CurrencyLibrary for Currency;
@@ -157,15 +159,30 @@ contract NetVaultTest is Test, Deployers {
         assertApproxEqRel(got, vA, 1e15, "half the vault"); // live vs P̂ marking, unsynced fees
     }
 
-    // ---------------------------------------------------------------- 3a-2: accounts vs the hook
+    // ---------------------------------------------------------------- 3a-2: accounts vs the reference model
 
     bytes32 constant SALT_H = bytes32(uint256(9));
 
-    /// @dev Deposit `a` into the vault (ALICE) and add the same liquidity on the same range as a direct
-    ///      hook-accounted position, in the same block.
+    /// @dev ALICE's account in the reference model (test/utils/NetRef.sol): built from pool state and the
+    ///      hook's meter views only, independent of NetVault.
+    NetRef.Lp refA;
+
+    function _ctx() internal view returns (NetRef.Ctx memory) {
+        return NetRef.Ctx({manager: manager, hook: hook, id: id, perfBps: 2000});
+    }
+
+    /// @dev Deposit `a` into the vault (ALICE) and open the same account in the reference model: the
+    ///      liquidity the deposit minted on [VLO, VHI) and the principal ALICE paid.
+    ///      Cross-check while the hook still keeps accounts (#17 removes this): also add the same liquidity
+    ///      on the same range as a direct hook-accounted position, in the same block; returns its key.
     function _twin(uint256 a) internal returns (bytes32 pkH) {
+        (uint256 b0, uint256 b1) = _bal(ALICE);
+        uint128 l0 = manager.getPositionLiquidity(id, vault.positionKey());
         _deposit(ALICE, a, a);
-        uint128 l = vault.liquidity();
+        uint128 l = manager.getPositionLiquidity(id, vault.positionKey()) - l0;
+        (uint256 a0, uint256 a1) = _bal(ALICE);
+        refA.deposit(_ctx(), VLO, VHI, l, b0 - a0, b1 - a1);
+
         modifyLiquidityRouter.modifyLiquidity(
             key,
             ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: int256(uint256(l)), salt: SALT_H}),
@@ -174,11 +191,16 @@ contract NetVaultTest is Test, Deployers {
         pkH = Position.calculatePositionKey(address(modifyLiquidityRouter), VLO, VHI, SALT_H);
     }
 
+    /// @dev The vault books what the reference model books for ALICE; the reference agrees with the
+    ///      hook-accounted twin (cross-check, removed with the twin in #17).
     function _assertTwin(bytes32 pkH, uint256 tol) internal view {
         (int256 vc, int256 vf) = vault.pendingNet(ALICE);
+        (int256 rc, int256 rf) = refA.net(_ctx());
+        assertApproxEqAbs(vc, rc, tol, "netC vault == reference");
+        assertApproxEqAbs(vf, rf, tol, "netF vault == reference");
         (int256 hc, int256 hf) = hook.pendingNet(id, pkH);
-        assertApproxEqAbs(vc, hc, tol, "netC vault == hook");
-        assertApproxEqAbs(vf, hf, tol, "netF vault == hook");
+        assertApproxEqAbs(rc, hc, tol, "netC reference == hook twin");
+        assertApproxEqAbs(rf, hf, tol, "netF reference == hook twin");
     }
 
     function test_account_opensOnDeposit() public {
@@ -213,9 +235,9 @@ contract NetVaultTest is Test, Deployers {
         _assertTwin(pkH, 4);
     }
 
-    /// @dev Differential (spec §4 item 5/6): a one-LP vault books exactly what the hook books for the
-    ///      same liquidity on the same range, under random flow, including vault syncs mid-way.
-    function testFuzz_twin_matchesHook(uint256 seed) public {
+    /// @dev Differential (spec §4 item 5/6): a one-LP vault books exactly what the reference model books
+    ///      for the same liquidity on the same range, under random flow, including vault syncs mid-way.
+    function testFuzz_twin_matchesReference(uint256 seed) public {
         bytes32 pkH = _twin(1e20);
         uint256 n = bound(seed % 1000, 3, 15);
         for (uint256 i; i < n; i++) {
@@ -225,9 +247,10 @@ contract NetVaultTest is Test, Deployers {
             if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
             if ((seed >> 210) % 4 == 0) {
                 // A vault sync mid-way values the fees collected so far at the P̂ of that moment; make
-                // the hook twin crystallise at the same moment (remove a negligible 1e9 of L: the test
-                // router asserts that a removal returns tokens).
+                // the reference (and the hook twin) crystallise at the same moment. The twin removes a
+                // negligible 1e9 of L: the test router asserts that a removal returns tokens.
                 _deposit(BOB, 1e10, 1e10);
+                refA.checkpoint(_ctx());
                 modifyLiquidityRouter.modifyLiquidity(
                     key, ModifyLiquidityParams({tickLower: VLO, tickUpper: VHI, liquidityDelta: -1e9, salt: SALT_H}), ""
                 );
@@ -235,7 +258,8 @@ contract NetVaultTest is Test, Deployers {
         }
         _step(1, 0);
         // BOB's shares are priced at P̂ while his liquidity enters at the live price, which moves ALICE's
-        // part of L by (BOB's fraction ≈ 1e-10) × (P̂ vs live gap): far below 1e-9 of the flows.
+        // part of L by (BOB's fraction ≈ 1e-10) × (P̂ vs live gap): far below 1e-9 of the flows. The
+        // reference keeps ALICE's minted L; the twin loses 1e9 of L per sync: both inside the same bound.
         _assertTwin(pkH, 1e9);
     }
 
@@ -285,8 +309,9 @@ contract NetVaultTest is Test, Deployers {
         assertEq(c1b, c1);
     }
 
-    /// @dev Noise flow: the vault charges what the hook charges a twin position, within bounds.
-    function test_exit_win_matchesHookTwin() public {
+    /// @dev Noise flow: the vault charges what the reference model charges, within bounds; the reference
+    ///      charges what the hook charges a twin position (cross-check, removed with the twin in #17).
+    function test_exit_win_matchesReference() public {
         bytes32 pkH = _twin(1e20);
         _step(3600, 0);
         _noise(40, 60);
@@ -297,12 +322,17 @@ contract NetVaultTest is Test, Deployers {
         assertGt(excess, 0, "beats benchmark");
         assertGt(h, 0, "beats HODL");
         assertGt(want, 0);
+        // Read the reference before the exit: a vault's last removal can clear the range's ticks.
+        (uint256 refFee, int256 refExcess, int256 refH) = refA.exitFee(_ctx(), refA.l);
+        assertApproxEqAbs(excess, refExcess, 4, "excess vault == reference");
+        assertApproxEqAbs(h, refH, 4, "H vault == reference");
         (, uint256 fee) = _exit(ALICE, sh);
+        assertApproxEqAbs(fee, refFee, 8, "vault fee == reference fee");
         assertLe(fee, want, "never above the rule");
         assertApproxEqAbs(fee, want, 3, "split loses only rounding");
         assertLe(fee * 10_000, 2000 * uint256(h), "fee <= PERF * H");
 
-        // Hook twin: same liquidity, range, flow; fee paid as ERC6909 claims.
+        // Cross-check, hook twin: same liquidity, range, flow; fee paid as ERC6909 claims.
         uint256 hc0 = manager.balanceOf(CURATOR, currency0.toId());
         uint256 hc1 = manager.balanceOf(CURATOR, currency1.toId());
         uint128 lH = manager.getPositionLiquidity(id, pkH);
@@ -314,7 +344,7 @@ contract NetVaultTest is Test, Deployers {
         uint256 hookFee = _value(
             manager.balanceOf(CURATOR, currency0.toId()) - hc0, manager.balanceOf(CURATOR, currency1.toId()) - hc1
         );
-        assertApproxEqAbs(fee, hookFee, 8, "vault fee == hook fee");
+        assertApproxEqAbs(refFee, hookFee, 8, "reference fee == hook fee");
     }
 
     function test_exit_loss_paysZero() public {
