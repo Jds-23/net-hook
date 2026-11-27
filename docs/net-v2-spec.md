@@ -286,7 +286,9 @@ Here ΔFG is the change in `feeGrowthGlobal0/1X128` since `fg*LastX128`, and Δ�
 
 **Per LP account** (attribution-gaming §4), kept by `NetVault`:
 - **Deposit.** `accruedF += ℓ_f·(Φ_G − Φ_snap)`, then `Φ_snap = Φ_G`, then `ℓ_f += V/(2·√P̂)`, where V is the deposit value at P̂. Also add to `x0Dep`/`y0Dep`.
-- **Withdraw fraction φ.** Accrue as above. Crystallise φ of everything, then scale `ℓ_f`, `accruedF`, `x0Dep`, `y0Dep` and `hwmCarry` by (1 − φ).
+- **Top-up (weighted-average merge, #22).** An existing LP deposits again. No fee is charged at deposit. Accrue the account at its old shares, which moves every entry snapshot to the current index. That is the share-weighted mean `snap = Σ sᵢ·snapᵢ / Σ sᵢ`, with no rounding from the blend. The curator side (fees, LVR, L·s, cost) is linear in shares and stays cumulative. The benchmark enters E' only through the nonlinear hurdle `max(net_f, 0)`, so it is crystallised: `hwmCarry += max(accruedF, 0)`, then `accruedF = 0`. This step is skipped while `ts − entryTs < MIN_HOLD`, because the short-hold rule books the benchmark over the whole hold. The rule makes E' additive across the merge: `E'(exit) = E'(merge) + excess of the merged account since the merge`. A top-up therefore neither forgives nor deepens an existing deficit, and a loss has to be earned back before any fee. The carry is absolute: the new lot brings none, and the new shares do not dilute the old carry. `entryTs` stays at the first deposit. Principal and `ℓ_f` add up.
+- **Withdraw fraction φ (HWM carry across partial withdrawals).** Accrue as above. Crystallise φ of everything, then scale `ℓ_f`, `accruedF`, `x0Dep`, `y0Dep` and `hwmCarry` by (1 − φ), with `hwmCarry' = ⌈hwmCarry·(1 − φ)⌉`. The account is never reset, so the remaining shares keep their part of the deficit (negative E') in the scaled accruals and carry. A later exit of the rest pays (1 − φ) of what one exit of the whole account would, within rounding. Resetting at a partial exit would make the fee depend on the path through the hurdle and the HODL cap.
+- **Rounding of the carry.** The merge adds no rounding of its own: `accruedF` is already rounded up on both its fee and LVR parts. Scaling rounds the carry up, in the LP's favour, like LVR, cost, benchmark and principal. Curator fees round down.
 - **Rebalances.** Curator rebalances do not resize ℓ_f. Their swap costs at P̂ are charged to net_c.
 
 **Exit fee** (`NetVault`, on redemption). Every product goes through `mulDiv`. Rounding: curator fees round down, benchmark fees round up, LVR and stubs round up.
@@ -298,8 +300,10 @@ excess  = net_c − max(net_f, 0)                                   // hurdle: d
 H       = value(L_c, lo, hi, P̂) + fees_c(P̂) − (x0Dep·P̂ + y0Dep)  // P&L vs HODL, per ACCOUNT
 E'      = excess − hwmCarry
 fee     = (H > H_DUST && E' > 0) ? PERF · min(E', H) : 0
-hwmCarry = E' < 0 ? −E' : 0
+hwmCarry = E' < 0 ? −E' : 0                                       // a resetting design; NetVault never resets, see below
 ```
+
+NetVault never resets an account, so it never sets `hwmCarry = −E'` at an exit. The deficit stays in the cumulative accruals. `hwmCarry` holds only the benchmark hurdle crystallised at top-ups, and it is scaled at partial exits (see Top-up and Withdraw above).
 
 The vault takes the fee in tokens from the withdrawn amounts, and caps it at those amounts. The hook never takes a fee (no return delta); direct positions pay none. In a pooled vault, H and the HWM are tracked **per LP account**, never per position. Per-position ⁺ gives the curator an option worth 1.1× at 50-block rolls (`gaming_crystallise.py`).
 

@@ -478,4 +478,196 @@ contract NetVaultTest is Test, Deployers {
         assertLt(vaultFee, perPositionFee, "per-LP account nets A's loss");
         assertEq(vaultFee, 0);
     }
+
+    // ---------------------------------------------------------------- #22: HWM carry (top-up, partial exit)
+
+    /// @dev E' = excess − hwmCarry of `who`'s whole account, as an exit now would book it.
+    function _ePrime(address who) internal view returns (int256) {
+        (, int256 excess,) = vault.previewExitFee(who, vault.balanceOf(who));
+        return excess - int256(vault.getLp(who).hwmCarry);
+    }
+
+    /// @dev Withdraw `shares` of ALICE in the vault and the same fraction in the reference model.
+    function _twinExit(uint256 shares) internal returns (uint256 fee) {
+        uint256 sh = vault.balanceOf(ALICE);
+        (, fee) = _exit(ALICE, shares);
+        refA.exitPart(_ctx(), sh - shares, sh);
+    }
+
+    function _assertCarry(uint256 tol) internal view {
+        assertApproxEqAbs(vault.getLp(ALICE).hwmCarry, refA.hwmCarry, tol, "carry vault == reference");
+    }
+
+    /// @dev A loss move that stays in range (≈ tick 480): LVR and IL, then settles. `_recover` wins it back.
+    function _loss() internal {
+        _step(3600, 0);
+        _step(5, -5e19);
+        _step(3 * W, 0);
+        _step(1, 0);
+    }
+
+    /// @dev A top-up after the minimum hold crystallises the benchmark hurdle into the carry, keeps E'
+    ///      (the new lot only adds its own entry stub), and books what the reference model books.
+    function test_topUp_carriesHurdle_matchesReference() public {
+        _twin(1e20);
+        _step(3600, 0);
+        _noise(40, 60);
+        _step(W, 0);
+        _step(1, 0);
+        (int256 netC, int256 netF) = vault.pendingNet(ALICE);
+        assertGt(netF, 0, "benchmark earned");
+        int256 e0 = _ePrime(ALICE);
+        assertEq(vault.getLp(ALICE).hwmCarry, 0);
+
+        _twin(2e20); // top-up, same block
+        NetVault.Lp memory p = vault.getLp(ALICE);
+        assertGt(p.hwmCarry, 0, "hurdle crystallised");
+        assertEq(p.accFeeF, 0);
+        assertEq(p.accLvrF, 0);
+        _assertCarry(4);
+        (int256 netC1,) = vault.pendingNet(ALICE);
+        assertApproxEqAbs(netC1, netC, uint256(netC > 0 ? netC : -netC) / 10 + 1e12, "curator side stays cumulative");
+        assertLe(_ePrime(ALICE), e0 + 4, "a top-up never forgives");
+
+        _noise(20, 60);
+        _step(W, 0);
+        _step(1, 0);
+        _assertTwin(8);
+        uint256 sh = vault.balanceOf(ALICE);
+        (uint256 want,,) = vault.previewExitFee(ALICE, sh);
+        (uint256 refFee,,) = refA.exitFee(_ctx(), refA.l);
+        assertApproxEqAbs(want, refFee, 16, "fee vault == reference");
+    }
+
+    /// @dev A top-up inside the minimum hold keeps the benchmark as one segment (short-hold rule).
+    function test_topUp_shortHold_noCarry() public {
+        _twin(1e20);
+        _noise(5, 30);
+        _step(W, 3e19);
+        _step(1, 0);
+        _twin(1e20);
+        assertEq(vault.getLp(ALICE).hwmCarry, 0);
+        _assertCarry(0);
+        _step(1, 0);
+        _assertTwin(8);
+    }
+
+    /// @dev Under-water top-up, then `rounds` of winning flow. World A: the loss lot alone. World B: ALICE
+    ///      merges a new lot into it. BOB holds the same new lot fresh in both worlds, so the pools match.
+    function _underWaterTopUp(uint256 rounds) internal returns (uint256 lossAlone, uint256 merged, uint256 fresh) {
+        uint256 sa = _deposit(ALICE, 1e20, 1e20);
+        _loss();
+        int256 e0 = _ePrime(ALICE);
+        assertLt(e0, 0, "under water");
+        uint256 snap = vm.snapshotState();
+
+        _deposit(BOB, 2e20, 2e20);
+        _recover(rounds);
+        (, lossAlone) = _exit(ALICE, sa);
+        vm.revertToState(snap);
+
+        _deposit(ALICE, 2e20, 2e20);
+        assertLe(_ePrime(ALICE), e0, "deficit kept at the merge");
+        (uint256 feeNow,,) = vault.previewExitFee(ALICE, vault.balanceOf(ALICE));
+        assertEq(feeNow, 0, "no fee at a top-up");
+        uint256 sb = _deposit(BOB, 2e20, 2e20);
+        _recover(rounds);
+        (, merged) = _exit(ALICE, vault.balanceOf(ALICE));
+        (, fresh) = _exit(BOB, sb);
+        emit log_named_uint("loss lot alone", lossAlone);
+        emit log_named_uint("merged", merged);
+        emit log_named_uint("fresh new lot", fresh);
+    }
+
+    /// @dev The loss lot has not recovered: merged pays less than the new lot alone (the loss is earned
+    ///      back first) and no less than the loss lot alone (0).
+    function test_topUp_underWater_lossEarnedBackFirst() public {
+        (uint256 lossAlone, uint256 merged, uint256 fresh) = _underWaterTopUp(15);
+        assertEq(lossAlone, 0, "loss lot still under water");
+        assertGt(fresh, 0, "the new lot wins");
+        assertLt(merged, fresh, "the loss is earned back before any fee");
+    }
+
+    /// @dev The loss lot has recovered: a top-up never lowers the fee below the loss lot alone, and the
+    ///      merge charges no more than the two lots would separately.
+    function test_topUp_underWater_neverBelowLossLot() public {
+        (uint256 lossAlone, uint256 merged, uint256 fresh) = _underWaterTopUp(80);
+        assertGt(lossAlone, 0, "loss lot recovered");
+        assertGe(merged, lossAlone, "never below the loss lot alone");
+        assertLe(merged, lossAlone + fresh, "never above separate lots");
+    }
+
+    function _recover(uint256 rounds) internal {
+        _step(3600, 0);
+        _noise(rounds, 60);
+        _step(W, 0);
+        _step(1, 0);
+    }
+
+    /// @dev Partial exit keeps the HWM: ALICE and BOB hold the same account (same deposits, same top-up);
+    ///      ALICE exits 40% under water, then both exit after a win. ALICE's last exit pays 60% of BOB's.
+    function test_partialExit_keepsHwm_laterExitMatchesFull() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _deposit(BOB, 1e20, 1e20);
+        _recover(5);
+        _deposit(ALICE, 1e20, 1e20); // both top up: carry > 0
+        _deposit(BOB, 1e20, 1e20);
+        _loss();
+        assertLt(_ePrime(ALICE), 0, "under water");
+        uint256 carryBefore = vault.getLp(ALICE).hwmCarry;
+        assertGt(carryBefore, 0);
+        uint256 sa = vault.balanceOf(ALICE);
+        (, uint256 fee1) = _exit(ALICE, sa * 2 / 5);
+        assertEq(fee1, 0, "under water: no fee");
+        uint256 saRem = vault.balanceOf(ALICE);
+        assertEq(vault.getLp(ALICE).hwmCarry, (carryBefore * saRem + sa - 1) / sa, "carry scaled, rounded up");
+        _recover(120);
+        uint256 sb = vault.balanceOf(BOB);
+        (, uint256 feeA) = _exit(ALICE, saRem);
+        (, uint256 feeB) = _exit(BOB, sb);
+        assertGt(feeB, 0, "recovered");
+        // Per share, ALICE's and BOB's accounts differ only by BOB's P̂-vs-live share pricing (≈ 1e-6).
+        assertApproxEqRel(feeA * sb, feeB * saRem, 1e13, "later exit == its share of one full exit");
+    }
+
+    /// @dev Differential over random deposit / top-up / partial-withdraw sequences: the vault books what
+    ///      the reference model books (net_c, net_f, carry, exit fee). Tolerance as the one-lot fuzz.
+    function testFuzz_twin_topUpPartial(uint256 seed) public {
+        _twin(1e20);
+        uint256 n = bound(seed % 1000, 4, 16);
+        for (uint256 i; i < n; i++) {
+            seed = uint256(keccak256(abi.encode(seed, i)));
+            int256 amt = int256((seed >> 32) % 2e20) - 1e20;
+            _step(uint32(seed % 1500), amt);
+            if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
+            uint256 op = (seed >> 210) % 6;
+            if (op == 0) {
+                _deposit(BOB, 1e10, 1e10); // a sync values fees at this P̂
+                refA.checkpoint(_ctx());
+            } else if (op == 1) {
+                _step(1, 0);
+                _twin(1e18 + (seed >> 100) % 2e20); // top-up
+            } else if (op == 2) {
+                _step(1, 0);
+                uint256 sh = vault.balanceOf(ALICE);
+                _twinExit(bound(seed >> 120, 1, sh - sh / 10)); // partial: keep ≥ 10%
+            }
+        }
+        _step(1, 0);
+        _assertTwin(1e9);
+        _assertCarry(1e9);
+        uint256 sh = vault.balanceOf(ALICE);
+        uint256 part = bound(seed >> 40, 1, sh);
+        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, part);
+        (uint256 refFee, int256 refExcess, int256 refH) = refA.exitFee(_ctx(), uint128(uint256(refA.l) * part / sh));
+        assertApproxEqAbs(excess, refExcess, 1e9, "excess");
+        // H differs by design: the vault marks its collected (idle) token0 fees at today's P̂, the reference
+        // at the P̂ of each collection. Compare the fee where E' binds on both sides.
+        int256 eP = excess - int256(vault.getLp(ALICE).hwmCarry);
+        if (eP + 1e9 < (h < refH ? h : refH)) assertApproxEqAbs(want, refFee, 1e9, "fee");
+        uint256 fee = _twinExit(part);
+        assertLe(fee, want, "fee <= rule");
+        if (h <= 0) assertEq(fee, 0);
+        else assertLe(fee * 10_000 * sh, 2000 * uint256(h) * part + sh * 10_000, "fee <= PERF * phi * H");
+    }
 }

@@ -19,9 +19,10 @@ import {NetMath} from "../../src/libraries/NetMath.sol";
 /// @dev Same booking rules as the vault and phase-2 hook: the account is crystallised into segments at
 ///      every `checkpoint`, each segment valued at the P̂ of its checkpoint. Callers checkpoint whenever the
 ///      system under test collects fees (a vault sync), so both value the same fees at the same P̂.
-///      Built for extension (#22): liquidity, principal, ℓ_f and the short-hold L·seconds are tracked as
-///      accumulators, `deposit` can be called again (top-up) and `scale` keeps a fraction (partial exit).
-///      Today a top-up just adds; #22 replaces that with the weighted-average entry merge + hwmCarry.
+///      Top-ups and partial exits (#22): liquidity, principal, ℓ_f and the short-hold L·seconds are
+///      accumulators. A second `deposit` merges the new lot into the account (`_merge`: weighted-average
+///      entry, benchmark hurdle crystallised into hwmCarry) and `scale` keeps a fraction (partial exit).
+///      The merge is per unit of liquidity here, independent of NetVault's per-share indices.
 library NetRef {
     using StateLibrary for IPoolManager;
 
@@ -95,13 +96,37 @@ library NetRef {
             _snap(p, observe(c, lo, hi));
         } else {
             require(p.lo == lo && p.hi == hi, "NetRef: one range");
-            checkpoint(p, c);
+            _merge(p, c);
         }
         uint160 s = _s(c);
         p.l += dl;
         p.x0Dep += x0;
         p.y0Dep += y0;
         p.lF += NetMath.fullRangeLiquidity(NetMath.value0(x0, s, true) + y0, s);
+    }
+
+    /// @notice Merge a top-up into the account, before the new lot's liquidity, principal and ℓ_f are added.
+    /// @dev Weighted-average entry: the merged snapshots are the liquidity-weighted mean
+    ///      (l·snap_old + dl·now)/(l + dl). Crystallising the old lot's open segment at its own l first makes
+    ///      snap_old = now, so that mean is exactly `now` (no blend rounding). The benchmark hurdle
+    ///      max(net_f, 0) is nonlinear, so it is crystallised into the carry, unless the account is still
+    ///      inside the minimum hold (the short-hold rule books the benchmark over the whole hold):
+    ///          hwmCarry += max(accFeeF − accLvrF, 0);  accFeeF = accLvrF = 0
+    ///      Then E' = excess − hwmCarry is additive across the merge.
+    function _merge(Lp storage p, Ctx memory c) private {
+        checkpoint(p, c);
+        NetHook.Meter memory mt = c.hook.getMeter(c.id);
+        if (mt.lastTs - uint256(p.entryTs) < c.hook.minHold(mt.window)) return;
+        if (p.accFeeF > p.accLvrF) p.hwmCarry += p.accFeeF - p.accLvrF;
+        p.accFeeF = 0;
+        p.accLvrF = 0;
+    }
+
+    /// @notice Partial exit of `keep` of `all`: crystallise, then keep that fraction (see `scale`).
+    function exitPart(Lp storage p, Ctx memory c, uint256 keep, uint256 all) internal {
+        checkpoint(p, c);
+        scale(p, keep, all);
+        if (keep == 0) p.entryTs = 0; // closed: a later deposit opens a fresh account
     }
 
     /// @notice Crystallise the open segment at the current liquidity, at the current P̂.
