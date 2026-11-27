@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Test} from "forge-std/Test.sol";
+import {StdInvariant} from "forge-std/StdInvariant.sol";
+import {Deployers} from "v4-core/test/utils/Deployers.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {Position} from "v4-core/src/libraries/Position.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
+import {Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
+import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
+import {CustomRevert} from "v4-core/src/libraries/CustomRevert.sol";
+import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
+
+import {NetHook} from "../src/NetHook.sol";
+import {NetVault} from "../src/NetVault.sol";
+import {NetMath} from "../src/libraries/NetMath.sol";
+
+/// @notice Spec §4 item 10 (and 8): random swaps, adds, removes, vault deposits / withdrawals /
+///         rebalances and time jumps. Σ fees taken ≤ PERF × Σ φ·max(0, H) at each exit; a swap never
+///         reverts in the meter; the meter's first-touch state stays consistent.
+/// forge-config: default.invariant.runs = 32
+/// forge-config: default.invariant.depth = 60
+/// forge-config: default.invariant.fail-on-revert = false
+contract NetInvariantTest is StdInvariant, Test, Deployers {
+    using PoolIdLibrary for PoolKey;
+    using StateLibrary for *;
+    using CurrencyLibrary for Currency;
+
+    NetHook hook;
+    NetVault vault;
+    PoolId id;
+    address constant CURATOR = address(0xC0FFEE);
+    uint16 constant PERF = 2500;
+    address[2] lps = [address(0xA11CE), address(0xB0B)];
+
+    int24[3] los = [int24(-2000), -600, 1000];
+    int24[3] his = [int24(2000), 600, 3000];
+
+    // ghosts
+    uint256 public feeTaken; // token1 at P̂ at each exit
+    uint256 public feeBound; // Σ PERF·φ·max(0, H) + rounding slack
+    uint256 public exits;
+    uint256 public swapReverts;
+    bytes public lastSwapRevert;
+    uint256 public calls;
+
+    function setUp() public {
+        deployFreshManagerAndRouters();
+        deployMintAndApprove2Currencies();
+        uint160 flags = uint160(
+            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG
+        ) ^ (0x4444 << 144);
+        deployCodeTo("NetHook.sol:NetHook", abi.encode(manager, uint128(1)), address(flags));
+        hook = NetHook(address(flags));
+        vm.warp(1_700_000_123);
+        (key,) = initPool(currency0, currency1, IHooks(address(hook)), 500, SQRT_PRICE_1_1);
+        id = key.toId();
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
+        );
+        vault = new NetVault(manager, hook, key, CURATOR, PERF, -2000, 2000);
+        for (uint256 i; i < 2; i++) {
+            MockERC20(Currency.unwrap(currency0)).transfer(lps[i], 1e26);
+            MockERC20(Currency.unwrap(currency1)).transfer(lps[i], 1e26);
+            vm.startPrank(lps[i]);
+            MockERC20(Currency.unwrap(currency0)).approve(address(vault), type(uint256).max);
+            MockERC20(Currency.unwrap(currency1)).approve(address(vault), type(uint256).max);
+            vm.stopPrank();
+        }
+
+        bytes4[] memory sel = new bytes4[](8);
+        sel[7] = this.h_noise.selector;
+        sel[0] = this.h_swap.selector;
+        sel[1] = this.h_warp.selector;
+        sel[2] = this.h_add.selector;
+        sel[3] = this.h_remove.selector;
+        sel[4] = this.h_deposit.selector;
+        sel[5] = this.h_withdraw.selector;
+        sel[6] = this.h_rebalance.selector;
+        targetSelector(FuzzSelector({addr: address(this), selectors: sel}));
+        targetContract(address(this));
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    function _sHat() internal view returns (uint160 s) {
+        (s,) = hook.closeState(id);
+    }
+
+    function _value(uint256 a0, uint256 a1) internal view returns (uint256) {
+        return NetMath.value0(a0, _sHat(), false) + a1;
+    }
+
+    function _newBlock(uint256 dt) internal {
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + dt);
+    }
+
+    /// @dev Touch the meter in this block without moving the price, so exit views match the exit.
+    function _poke() internal {
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 0, salt: 0}), ""
+        );
+    }
+
+    function _pk(uint256 i) internal view returns (bytes32) {
+        return Position.calculatePositionKey(address(modifyLiquidityRouter), los[i], his[i], bytes32(i + 1));
+    }
+
+    function _bound(uint256 shares, uint256 all, int256 h) internal pure returns (uint256) {
+        if (h <= 0) return 0;
+        return uint256(h) * shares / all * PERF / 10_000 + 3; // + split rounding
+    }
+
+    // ---------------------------------------------------------------- handlers
+
+    function h_swap(uint256 amt, bool zfo, bool exactOut) external {
+        calls++;
+        int256 a = int256(bound(amt, 1e15, 1e20));
+        try swapRouter.swap(
+            key,
+            SwapParams({
+                zeroForOne: zfo,
+                amountSpecified: exactOut ? a : -a,
+                sqrtPriceLimitX96: zfo ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            }),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ""
+        ) {} catch (bytes memory r) {
+            // Only reverts raised inside a hook call count (v4 wraps them); v4's own price-limit and
+            // liquidity reverts are not the meter's.
+            if (r.length >= 4 && bytes4(r) == CustomRevert.WrappedError.selector) {
+                swapReverts++;
+                lastSwapRevert = r;
+            }
+        }
+    }
+
+    /// @dev Round trips inside each block: fees with no block-start price move (a winning flow).
+    function h_noise(uint256 rounds, uint256 amt) external {
+        calls++;
+        rounds = bound(rounds, 1, 20);
+        int256 a = int256(bound(amt, 1e18, 5e19));
+        PoolSwapTest.TestSettings memory ts = PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false});
+        for (uint256 k; k < rounds; k++) {
+            _newBlock(60);
+            swapRouter.swap(key, SwapParams(true, -a, TickMath.MIN_SQRT_PRICE + 1), ts, "");
+            swapRouter.swap(key, SwapParams(false, a, TickMath.MAX_SQRT_PRICE - 1), ts, "");
+        }
+    }
+
+    function h_warp(uint256 dt) external {
+        calls++;
+        _newBlock(bound(dt, 0, 4000));
+    }
+
+    function h_add(uint256 i, uint256 l) external {
+        calls++;
+        i = i % 3;
+        int256 dl = int256(bound(l, 1e16, 1e20));
+        bool fresh = manager.getPositionLiquidity(id, _pk(i)) == 0;
+        // The test router asserts an add costs tokens; fees owed above a small add's principal fail that.
+        try modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: los[i], tickUpper: his[i], liquidityDelta: dl, salt: bytes32(i + 1)}),
+            fresh ? abi.encodePacked(bytes1(0x01), abi.encode(CURATOR, PERF)) : bytes("")
+        ) {} catch {}
+    }
+
+    function h_remove(uint256 i, uint256 frac, uint256 dt) external {
+        calls++;
+        i = i % 3;
+        bytes32 pk = _pk(i);
+        uint128 l = manager.getPositionLiquidity(id, pk);
+        if (l == 0) return;
+        _newBlock(bound(dt, 0, 2000));
+        _poke();
+        uint128 lRem = uint128(bound(frac, 1, l));
+        int256 h;
+        if (hook.getAccount(id, pk).curator != address(0)) {
+            NetHook.Account memory a = hook.getAccount(id, pk);
+            (uint256 feeC,,,) = hook.pendingTotals(id, pk);
+            uint256 dep = NetMath.value0(a.x0Dep, _sHat(), true) + a.y0Dep;
+            h = int256(NetMath.positionValue(l, a.tickLower, a.tickUpper, _sHat()) + feeC) - int256(dep);
+        }
+        uint256 c0 = manager.balanceOf(CURATOR, currency0.toId());
+        uint256 c1 = manager.balanceOf(CURATOR, currency1.toId());
+        try modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({
+                tickLower: los[i],
+                tickUpper: his[i],
+                liquidityDelta: -int256(uint256(lRem)),
+                salt: bytes32(i + 1)
+            }),
+            ""
+        ) {} catch {
+            return; // the test router asserts a removal returns tokens; dust removals can return 0
+        }
+        uint256 fee = _value(
+            manager.balanceOf(CURATOR, currency0.toId()) - c0, manager.balanceOf(CURATOR, currency1.toId()) - c1
+        );
+        feeTaken += fee;
+        feeBound += _bound(lRem, l, h);
+        exits++;
+    }
+
+    function h_deposit(uint256 who, uint256 amt) external {
+        calls++;
+        address lp = lps[who % 2];
+        uint256 a = bound(amt, 1e16, 1e21);
+        vm.prank(lp);
+        try vault.deposit(a, a, 0) {} catch {}
+    }
+
+    function h_withdraw(uint256 who, uint256 frac, uint256 dt) external {
+        calls++;
+        address lp = lps[who % 2];
+        uint256 sh = vault.balanceOf(lp);
+        if (sh == 0) return;
+        _newBlock(bound(dt, 0, 2000));
+        _poke();
+        uint256 shares = bound(frac, 1, sh);
+        (,, int256 h) = vault.previewExitFee(lp, shares);
+        uint256 c0 = currency0.balanceOf(CURATOR);
+        uint256 c1 = currency1.balanceOf(CURATOR);
+        vm.prank(lp);
+        vault.withdraw(shares, lp);
+        uint256 fee = _value(currency0.balanceOf(CURATOR) - c0, currency1.balanceOf(CURATOR) - c1);
+        feeTaken += fee;
+        feeBound += _bound(shares, sh, h);
+        exits++;
+    }
+
+    function h_rebalance(int256 center, uint256 width, uint256 amt, bool zfo) external {
+        calls++;
+        if (vault.totalSupply() == 0) return;
+        int24 c = int24(bound(center, -3000, 3000) / 10 * 10);
+        int24 w = int24(int256(bound(width, 30, 300))) * 10;
+        int256 a = -int256(bound(amt, 0, 1e18));
+        vm.prank(CURATOR);
+        try vault.rebalance(
+            c - w,
+            c + w,
+            SwapParams({
+                zeroForOne: zfo,
+                amountSpecified: a,
+                sqrtPriceLimitX96: zfo ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+            })
+        ) {} catch {}
+    }
+
+    /// @dev Coverage, visible with -vv.
+    function afterInvariant() external {
+        emit log_named_uint("exits", exits);
+        emit log_named_uint("fees taken (token1)", feeTaken);
+        emit log_named_uint("fee bound (token1)", feeBound);
+    }
+
+    /// @dev The handlers reach the fee path: a winning hold charges both a hook account and a vault LP,
+    ///      within the bound the invariant checks.
+    function test_handlers_chargeWithinBound() public {
+        this.h_deposit(0, 1e20);
+        this.h_add(0, 1e20);
+        this.h_warp(3600);
+        this.h_noise(20, 4e19);
+        this.h_noise(20, 4e19);
+        this.h_warp(700);
+        this.h_withdraw(0, type(uint256).max, 1);
+        uint256 afterVault = feeTaken;
+        assertGt(afterVault, 0, "vault LP charged");
+        this.h_remove(0, type(uint256).max, 1);
+        assertGt(feeTaken, afterVault, "hook account charged");
+        assertEq(exits, 2);
+        assertLe(feeTaken, feeBound);
+    }
+
+    // ---------------------------------------------------------------- invariants
+
+    function invariant_feeBoundedByPerfTimesH() public view {
+        assertLe(feeTaken, feeBound, "sum fees <= PERF * sum phi * max(0, H)");
+    }
+
+    function invariant_meterNeverRevertsASwap() public view {
+        assertEq(swapReverts, 0, vm.toString(lastSwapRevert));
+    }
+
+    function invariant_meterConsistent() public view {
+        NetHook.Meter memory m = hook.getMeter(id);
+        assertLe(m.lastBlock, block.number);
+        assertLe(m.lastTs, block.timestamp);
+        assertEq(m.windowId, m.lastTs / m.window, "window id follows the last touch");
+    }
+
+    function invariant_vaultSolvent() public view {
+        assertGe(currency0.balanceOf(address(vault)), vault.idle0());
+        assertGe(currency1.balanceOf(address(vault)), vault.idle1());
+        assertEq(vault.balanceOf(lps[0]) + vault.balanceOf(lps[1]), vault.totalSupply());
+        if (vault.totalSupply() == 0) assertEq(vault.liquidity(), 0);
+    }
+
+    function invariant_accountsTrackPositions() public view {
+        for (uint256 i; i < 3; i++) {
+            bytes32 pk = _pk(i);
+            if (manager.getPositionLiquidity(id, pk) == 0) {
+                assertEq(hook.getAccount(id, pk).curator, address(0), "no account without liquidity");
+                assertFalse(hook.registered(id, pk), "deregistered");
+            }
+        }
+    }
+}

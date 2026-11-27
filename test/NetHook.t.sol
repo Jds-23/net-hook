@@ -670,4 +670,95 @@ contract NetHookTest is Test, Deployers {
         emit log_named_int("first-touch overhead vs guarded", int256(first) - int256(second));
         emit log_named_int("window-close overhead vs guarded", int256(closing) - int256(second));
     }
+
+    // ---------------------------------------------------------------- 3b: range cap, griefed bitmap
+
+    function _addFor(address cur, int24 lo, int24 hi, bytes32 salt, int256 l) internal {
+        modifyLiquidityRouter.modifyLiquidity(
+            key,
+            ModifyLiquidityParams({tickLower: lo, tickUpper: hi, liquidityDelta: l, salt: salt}),
+            abi.encodePacked(bytes1(0x01), abi.encode(cur, uint16(1000)))
+        );
+    }
+
+    function _pkFor(int24 lo, int24 hi, bytes32 salt) internal view returns (bytes32) {
+        return Position.calculatePositionKey(address(modifyLiquidityRouter), lo, hi, salt);
+    }
+
+    /// @dev Spec §2.7: at most MAX_RANGES_PER_CURATOR live registered ranges per registrant; the last
+    ///      removal frees a slot.
+    function test_rangeCap_perCurator() public {
+        address cur = address(0xCAFE);
+        for (uint256 i; i < 4; i++) {
+            int24 lo = int24(int256(i)) * 300 - 3000;
+            _addFor(cur, lo, lo + 400, bytes32(i + 100), 1e18);
+            assertTrue(hook.registered(id, _pkFor(lo, lo + 400, bytes32(i + 100))));
+        }
+        assertEq(hook.rangesOf(id, cur), 4);
+        // Fifth: not registered, no account.
+        _addFor(cur, 3000, 3400, bytes32(uint256(200)), 1e18);
+        bytes32 pk5 = _pkFor(3000, 3400, bytes32(uint256(200)));
+        assertFalse(hook.registered(id, pk5));
+        assertEq(hook.getAccount(id, pk5).curator, address(0));
+        // Another curator is unaffected.
+        _addFor(address(0xBEEF), 3000, 3400, bytes32(uint256(201)), 1e18);
+        assertTrue(hook.registered(id, _pkFor(3000, 3400, bytes32(uint256(201)))));
+        // Full removal of one frees a slot.
+        modifyLiquidityRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: -3000, tickUpper: -2600, liquidityDelta: -1e18, salt: bytes32(uint256(100))}), ""
+        );
+        assertEq(hook.rangesOf(id, cur), 3);
+        _addFor(cur, 3000, 3400, bytes32(uint256(202)), 1e18);
+        assertTrue(hook.registered(id, _pkFor(3000, 3400, bytes32(uint256(202)))));
+        assertEq(hook.rangesOf(id, cur), 4);
+    }
+
+    /// @dev Meter-only registrations count against the position owner.
+    function test_rangeCap_meterOnlyCountsOwner() public {
+        // setUp registered one meter-only range for the router.
+        assertEq(hook.rangesOf(id, address(modifyLiquidityRouter)), 1);
+    }
+
+    function _closeGas(int256 amt) internal returns (uint256 used) {
+        vm.roll(block.number + 1);
+        vm.warp(block.timestamp + 5);
+        swap(key, amt > 0, -(amt > 0 ? amt : -amt), ""); // move the price; mean follows at the next close
+        vm.roll(block.number + 1);
+        vm.warp((block.timestamp / W + 2) * W + 1); // a whole window held: the next touch closes it
+        uint256 g0 = gasleft();
+        swap(key, true, -1e15, "");
+        used = g0 - gasleft();
+    }
+
+    /// @dev Spec §4 item 9: window close with MAX_RANGES_PER_CURATOR × curators registered across the
+    ///      mean's path (every tick spacing within ±5%), vs the same close with no extra ranges.
+    function test_gas_griefedBitmap() public {
+        uint256 snap = vm.snapshotState();
+        uint256 clean = _closeGas(-2e20);
+        vm.revertToState(snap);
+        uint256 n;
+        for (int24 lo = -500; lo <= 300; lo += 10) {
+            address cur = address(uint160(0x10000 + uint256(n / 4)));
+            _addFor(cur, lo, lo + 200, bytes32(n + 1000), 1e15);
+            n++;
+        }
+        assertEq(n, 81);
+        int24 m0 = hook.meanTick(id);
+        uint256 griefed = _closeGas(-2e20);
+        int24 m1 = hook.meanTick(id);
+        assertGt(m1, 500, "mean path crosses every griefed tick above the start");
+        uint256 crossings;
+        for (int24 t = (m0 / 10) * 10 + 10; t <= m1; t += 10) {
+            (,, uint32 refs) = hook.ticks(id, t);
+            if (refs > 0) crossings++;
+        }
+        emit log_named_uint("ranges registered", n);
+        emit log_named_uint("ticks crossed", crossings);
+        emit log_named_uint("close, clean", clean);
+        emit log_named_uint("close, griefed", griefed);
+        emit log_named_uint("overhead per crossing", (griefed - clean) / crossings);
+        // ≈ 2 SLOAD + 2 SSTORE (nonzero → nonzero, thanks to the +1 bias) + bitmap; v4 pays the same order
+        // per initialized tick a swap crosses. Run with --isolate for cold-storage numbers.
+        assertLt((griefed - clean) / crossings, 15_000, "per crossing");
+    }
 }

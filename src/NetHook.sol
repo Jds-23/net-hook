@@ -61,6 +61,7 @@ contract NetHook is IHooks {
     uint32 public constant MIN_HOLD_FLOOR = 3600; // MIN_HOLD = max(3600s, 2·W), spec §2.1
     uint16 public constant MAX_PERF_BPS = 3000; // spec §2.1: PERF capped at 30%
     uint256 public constant H_DUST_DIV = 1_000_000; // H_DUST = deposited value / 1e6
+    uint8 public constant MAX_RANGES_PER_CURATOR = 4; // spec §2.1: live registered ranges per registrant
     /// @dev hookData flag: register this position with the meter. `0x01 ++ abi.encode(curator, perfBps)`
     ///      also opens a fee account for a fresh position (phase 2: one account per v4 position).
     bytes1 public constant REGISTER = 0x01;
@@ -89,7 +90,8 @@ contract NetHook is IHooks {
 
     /// @dev Like v4 Tick.Info, but only for registered ticks.
     struct TickOut {
-        uint256 lvrOutsideX128;
+        uint256 lvrOutsideX128; // stored + 1 (mod 2^256): the slot stays nonzero, so a mean crossing never
+        // pays a zero → nonzero SSTORE; registration (the registrant) pays it instead
         uint64 secondsOutside;
         uint32 refs; // number of registered ranges using this tick (like liquidityGross)
     }
@@ -138,7 +140,9 @@ contract NetHook is IHooks {
     mapping(PoolId => Growth) public growth;
     mapping(PoolId => mapping(int16 => uint256)) internal regBitmap;
     mapping(PoolId => mapping(int24 => TickOut)) public ticks;
-    mapping(PoolId => mapping(bytes32 => bool)) public registered;
+    /// @dev Registrant of a registered position (the curator from hookData, else the position owner).
+    mapping(PoolId => mapping(bytes32 => address)) public registrant;
+    mapping(PoolId => mapping(address => uint8)) public rangesOf;
     mapping(PoolId => mapping(bytes32 => Account)) internal accounts;
 
     constructor(IPoolManager _poolManager, uint128 _minRegisterLiquidity) {
@@ -243,27 +247,7 @@ contract NetHook is IHooks {
     ) external onlyPoolManager returns (bytes4, BalanceDelta) {
         PoolId id = key.toId();
         bytes32 pk = Position.calculatePositionKey(sender, params.tickLower, params.tickUpper, params.salt);
-        if (hookData.length > 0 && hookData[0] == REGISTER) {
-            bool fresh = _maybeRegister(id, pk, key, params);
-            // Accounts open only on a fresh position: earlier liquidity has no entry snapshot.
-            if (fresh && hookData.length >= 65) {
-                (address curator, uint16 perfBps) = abi.decode(hookData[1:], (address, uint16));
-                if (perfBps > MAX_PERF_BPS) revert PerfTooHigh(perfBps);
-                if (
-                    curator != address(0)
-                        && poolManager.getPositionLiquidity(id, pk) == uint128(uint256(params.liquidityDelta))
-                ) {
-                    Account storage a = accounts[id][pk];
-                    a.curator = curator;
-                    a.perfBps = perfBps;
-                    a.entryTs = uint32(block.timestamp);
-                    a.tickLower = params.tickLower;
-                    a.tickUpper = params.tickUpper;
-                    (, a.secondsInsideSnap) = lvrGrowthInside(id, params.tickLower, params.tickUpper);
-                    emit AccountOpened(id, pk, curator, perfBps);
-                }
-            }
-        }
+        if (hookData.length > 0 && hookData[0] == REGISTER) _register(id, pk, key, params, sender, hookData);
         if (accounts[id][pk].curator != address(0) && params.liquidityDelta > 0) {
             _deposit(id, pk, params, delta, feesAccrued);
         }
@@ -283,8 +267,10 @@ contract NetHook is IHooks {
         if (accounts[id][pk].curator != address(0) && params.liquidityDelta < 0) {
             hookDelta = _exit(id, pk, key, uint128(uint256(-params.liquidityDelta)), delta);
         }
-        if (registered[id][pk] && poolManager.getPositionLiquidity(id, pk) == 0) {
-            delete registered[id][pk];
+        address r = registrant[id][pk];
+        if (r != address(0) && poolManager.getPositionLiquidity(id, pk) == 0) {
+            delete registrant[id][pk];
+            rangesOf[id][r] -= 1;
             delete accounts[id][pk]; // the exit fee above already crystallised it
             _deregisterTick(id, params.tickLower, key.tickSpacing);
             _deregisterTick(id, params.tickUpper, key.tickSpacing);
@@ -421,23 +407,61 @@ contract NetHook is IHooks {
     function _cross(PoolId id, int24 t, Growth memory g) internal {
         TickOut storage o = ticks[id][t];
         unchecked {
-            o.lvrOutsideX128 = g.lvrGlobalX128 - o.lvrOutsideX128;
+            o.lvrOutsideX128 = g.lvrGlobalX128 + 2 - o.lvrOutsideX128; // (g − (stored − 1)) + 1
             o.secondsOutside = g.secondsGlobal - o.secondsOutside;
         }
     }
 
     // ================================================================== registration (spec §2.7)
 
+    /// @dev hookData `0x01` registers the range with the meter; `0x01 ++ abi.encode(curator, perfBps)` also
+    ///      opens a fee account for a fresh position. The registrant (curator, else owner) is capped.
+    function _register(
+        PoolId id,
+        bytes32 pk,
+        PoolKey calldata key,
+        ModifyLiquidityParams calldata params,
+        address sender,
+        bytes calldata hookData
+    ) internal {
+            address curator;
+            uint16 perfBps;
+            if (hookData.length >= 65) {
+                (curator, perfBps) = abi.decode(hookData[1:], (address, uint16));
+                if (perfBps > MAX_PERF_BPS) revert PerfTooHigh(perfBps);
+            }
+            bool fresh = _maybeRegister(id, pk, key, params, curator != address(0) ? curator : sender);
+            // Accounts open only on a fresh position: earlier liquidity has no entry snapshot.
+            if (
+                fresh && curator != address(0)
+                    && poolManager.getPositionLiquidity(id, pk) == uint128(uint256(params.liquidityDelta))
+            ) {
+                Account storage a = accounts[id][pk];
+                a.curator = curator;
+                a.perfBps = perfBps;
+                a.entryTs = uint32(block.timestamp);
+                a.tickLower = params.tickLower;
+                a.tickUpper = params.tickUpper;
+                (, a.secondsInsideSnap) = lvrGrowthInside(id, params.tickLower, params.tickUpper);
+                emit AccountOpened(id, pk, curator, perfBps);
+            }
+            }
+
     /// @return fresh true if the position was registered by this call
-    function _maybeRegister(PoolId id, bytes32 pk, PoolKey calldata key, ModifyLiquidityParams calldata params)
-        internal
-        returns (bool fresh)
-    {
+    function _maybeRegister(
+        PoolId id,
+        bytes32 pk,
+        PoolKey calldata key,
+        ModifyLiquidityParams calldata params,
+        address who
+    ) internal returns (bool fresh) {
         if (params.liquidityDelta <= 0) return false;
         if (params.tickUpper - params.tickLower < MIN_WIDTH) return false;
-        if (registered[id][pk]) return false;
+        if (registrant[id][pk] != address(0)) return false;
+        if (rangesOf[id][who] >= MAX_RANGES_PER_CURATOR) return false;
         if (poolManager.getPositionLiquidity(id, pk) < minRegisterLiquidity) return false;
-        registered[id][pk] = true;
+        registrant[id][pk] = who;
+        rangesOf[id][who] += 1;
         _registerTick(id, params.tickLower, key.tickSpacing);
         _registerTick(id, params.tickUpper, key.tickSpacing);
         emit RangeRegistered(id, pk, params.tickLower, params.tickUpper);
@@ -534,6 +558,10 @@ contract NetHook is IHooks {
             phiG = b.phiGX128
                 + NetMath.phiFeeIncrement(fg0 - b.fg0LastX128, fg1 - b.fg1LastX128, closeState[id].lastMeanSqrtPX96);
         }
+    }
+
+    function registered(PoolId id, bytes32 pk) external view returns (bool) {
+        return registrant[id][pk] != address(0);
     }
 
     function getMeter(PoolId id) external view returns (Meter memory) {
@@ -690,10 +718,14 @@ contract NetHook is IHooks {
         if (o.refs == 0) {
             regBitmap[id].flipTick(t, tickSpacing);
             // v4 convention: outside = global if the tick is at or below the current (mean) tick.
+            uint256 lvrOut;
             if (t <= LvrMath.floorTick(meter[id].lastMeanQ8)) {
                 Growth memory g = growth[id];
-                o.lvrOutsideX128 = g.lvrGlobalX128;
+                lvrOut = g.lvrGlobalX128;
                 o.secondsOutside = g.secondsGlobal;
+            }
+            unchecked {
+                o.lvrOutsideX128 = lvrOut + 1;
             }
         }
         o.refs += 1;
@@ -731,7 +763,7 @@ contract NetHook is IHooks {
                 lvrInsideX128 = b.lvrOutsideX128 - a.lvrOutsideX128;
                 secondsInside = b.secondsOutside - a.secondsOutside;
             } else {
-                lvrInsideX128 = g.lvrGlobalX128 - a.lvrOutsideX128 - b.lvrOutsideX128;
+                lvrInsideX128 = g.lvrGlobalX128 - a.lvrOutsideX128 - b.lvrOutsideX128 + 2; // remove both biases
                 secondsInside = g.secondsGlobal - a.secondsOutside - b.secondsOutside;
             }
         }

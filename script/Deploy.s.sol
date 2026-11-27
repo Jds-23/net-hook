@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Script, console} from "forge-std/Script.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
+import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+import {PoolModifyLiquidityTest} from "v4-core/src/test/PoolModifyLiquidityTest.sol";
+import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
+import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
+import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
+
+import {NetHook} from "../src/NetHook.sol";
+import {NetVault} from "../src/NetVault.sol";
+
+/// @notice Testnet deployment (default: Unichain Sepolia, chain 1301): NetHook at a mined address, two
+///         mock tokens, a 5bp Net pool with background liquidity, test routers, and a NetVault with a
+///         first deposit. The broadcaster is the curator.
+/// @dev Dry run:  forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org
+///      Deploy:   forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org --broadcast \
+///                  --browser --sender <wallet address> --slow   (browser wallet; 17 transactions)
+///      Env: POOL_MANAGER (default Unichain Sepolia v4 PoolManager), MIN_REGISTER_L (default 1e15).
+contract Deploy is Script {
+    address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    address constant UNICHAIN_SEPOLIA_POOL_MANAGER = 0x00B036B58a818B1BC34d502D3fE730Db729e62AC;
+
+    struct Out {
+        IPoolManager pm;
+        NetHook hook;
+        MockERC20 t0;
+        MockERC20 t1;
+        PoolModifyLiquidityTest lpRouter;
+        PoolSwapTest swapRouter;
+        NetVault vault;
+    }
+
+    function run() external returns (Out memory o) {
+        o.pm = IPoolManager(vm.envOr("POOL_MANAGER", UNICHAIN_SEPOLIA_POOL_MANAGER));
+        uint128 minL = uint128(vm.envOr("MIN_REGISTER_L", uint256(1e15)));
+        require(address(o.pm).code.length > 0, "no PoolManager at POOL_MANAGER");
+        (address want, bytes32 salt) = _mine(o.pm, minL);
+
+        vm.startBroadcast();
+        // Explicit call to the CREATE2 factory: same address in simulation and broadcast.
+        (bool ok,) = CREATE2_DEPLOYER.call(
+            abi.encodePacked(salt, type(NetHook).creationCode, abi.encode(o.pm, minL))
+        );
+        require(ok && want.code.length > 0, "hook deploy failed");
+        o.hook = NetHook(want);
+        _tokensAndRouters(o);
+        PoolKey memory key = _pool(o);
+        o.vault = new NetVault(o.pm, o.hook, key, msg.sender, 2000, -2000, 2000);
+        o.t0.approve(address(o.vault), type(uint256).max);
+        o.t1.approve(address(o.vault), type(uint256).max);
+        o.vault.deposit(1e20, 1e20, 0);
+        vm.stopBroadcast();
+        _log(o);
+    }
+
+    function _mine(IPoolManager pm, uint128 minL) internal view returns (address, bytes32) {
+        uint160 flags = uint160(
+            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG
+        );
+        return HookMiner.find(CREATE2_DEPLOYER, flags, type(NetHook).creationCode, abi.encode(pm, minL));
+    }
+
+    function _tokensAndRouters(Out memory o) internal {
+        MockERC20 ta = new MockERC20("Net Test A", "NTA", 18);
+        MockERC20 tb = new MockERC20("Net Test B", "NTB", 18);
+        (o.t0, o.t1) = address(ta) < address(tb) ? (ta, tb) : (tb, ta);
+        o.t0.mint(msg.sender, 1e30);
+        o.t1.mint(msg.sender, 1e30);
+        o.lpRouter = new PoolModifyLiquidityTest(o.pm);
+        o.swapRouter = new PoolSwapTest(o.pm);
+        o.t0.approve(address(o.lpRouter), type(uint256).max);
+        o.t1.approve(address(o.lpRouter), type(uint256).max);
+        o.t0.approve(address(o.swapRouter), type(uint256).max);
+        o.t1.approve(address(o.swapRouter), type(uint256).max);
+    }
+
+    function _pool(Out memory o) internal returns (PoolKey memory key) {
+        key = PoolKey({
+            currency0: Currency.wrap(address(o.t0)),
+            currency1: Currency.wrap(address(o.t1)),
+            fee: 500,
+            tickSpacing: 10,
+            hooks: IHooks(address(o.hook))
+        });
+        o.pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
+        o.lpRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
+        );
+    }
+
+    function _log(Out memory o) internal view {
+        console.log("chain id     ", block.chainid);
+        console.log("PoolManager  ", address(o.pm));
+        console.log("NetHook      ", address(o.hook));
+        console.log("token0       ", address(o.t0));
+        console.log("token1       ", address(o.t1));
+        console.log("lpRouter     ", address(o.lpRouter));
+        console.log("swapRouter   ", address(o.swapRouter));
+        console.log("NetVault     ", address(o.vault));
+        console.log("vault shares ", o.vault.balanceOf(msg.sender));
+    }
+}

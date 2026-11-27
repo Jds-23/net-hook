@@ -9,13 +9,43 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 | 1 | Meter: window-mean accumulator, `_touch`/`_close` (2.3), registered ticks + `lvrGrowthInside` (2.4, 2.7), `LvrMath` (2.1) | done, tested |
 | 2 | Benchmark index Φ_G, exit stub, short-hold rule, hurdle + HODL cap, exit fee via `afterRemoveLiquidityReturnDelta` (2.4–2.6) | done, tested (branch `feat/phase-2-exit-fee`) |
 | 3a | `NetVault`: per-LP accounts (benchmark, HODL cap, HWM per LP), exit fee on redemption, curator rebalance with swap cost booked at P̂ (2.5) | done, tested (branch `feat/phase-3-vault`) |
-| 3b+ | Curator range cap, invariant runs, Unichain Sepolia deploy, demo | todo |
+| 3b | Curator range cap (2.7), griefed-bitmap gas bound (4.9) | done, tested (branch `feat/phase-3b-cap`) |
+| 3c | Invariant run (4.10, 4.8) | done (same branch) |
+| 3d | Unichain Sepolia deploy | deployed 2026-11-21 (see Deployments) |
+| 3e | Demo | todo |
 
 ## Run
 ```
 forge test                                              # needs ../.venv/bin/python for the ffi oracle
 forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the hook frames
+forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org            # fork dry run
+forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org \
+  --broadcast --browser --sender <wallet address> --slow                         # browser wallet
 ```
+With `--browser` forge serves a signing page on localhost:9545 and asks the wallet to confirm each of the
+17 transactions in order (`--slow` waits for each receipt). `--sender` must be the connected wallet, so
+the simulation mints to it and makes it the vault's curator.
+`Deploy.s.sol` mines the hook address (CREATE2 factory), deploys two mock tokens, test routers, a 5bp Net
+pool with background liquidity and a `NetVault` (broadcaster = curator) with a first deposit. Env:
+`POOL_MANAGER` (default Unichain Sepolia `0x00B036B58a818B1BC34d502D3fE730Db729e62AC`), `MIN_REGISTER_L`
+(default 1e15).
+
+## Deployments
+Unichain Sepolia (chain 1301), 2026-11-21, `script/Deploy.s.sol`, curator / deployer
+`0x92FF938f4f2724bC09bb7f72610d8789e324cE44`.
+
+| Contract | Address |
+|---|---|
+| PoolManager (Uniswap) | `0x00B036B58a818B1BC34d502D3fE730Db729e62AC` |
+| NetHook (`minRegisterLiquidity` 1e15) | `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81` |
+| token0 (NTB, mock) | `0x2cEF51aFEF3DCEbBb14f1a19Ab0a5d8416bEa67f` |
+| token1 (NTA, mock) | `0xC810A6Ee786c4afC611cb09a10D751c9b0943714` |
+| PoolModifyLiquidityTest | `0x743DFcC84c500D15d4299011486F1d04f4785D44` |
+| PoolSwapTest | `0x17F0648dECb48b3ACc509211c8C1e5f72De788b1` |
+| NetVault (±2000 ticks, PERF 20%) | `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197` |
+
+Pool: 5bp, tick spacing 10, id `0xfacff2b2db4bec4521fae499c8d5122db43721d588371b74c8fb70e72e74251b`,
+background liquidity 1e21 on ±60000; vault holds 1.05e21 L, registered with the meter.
 
 ## Tests
 - `LvrMath.t.sol`: increment vs a Python big-int + 80-digit Decimal oracle (`script/ref/lvr_ref.py`) via ffi;
@@ -23,6 +53,14 @@ forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the
 - `NetMath.t.sol`: Φ_G fee increment rounds up and saturates instead of reverting; exit stub vs an 80-digit
   Decimal oracle (`script/ref/stub_ref.py`) via ffi, never below exact, within 1e-12 plus √P rounding;
   τ = 0 / W − 1, partial vs rate branch; expected-LVR booking.
+- `NetInvariant.t.sol` (phase 3c): handler-driven invariant run over swaps, noise flow, time jumps, curated
+  adds/removes on three hook accounts, vault deposits/withdrawals by two LPs and curator rebalances.
+  Invariants: Σ fees taken ≤ Σ PERF·φ·max(0, H) at each exit; no swap reverts inside the hook; meter
+  first-touch state consistent; vault solvent (idle ≤ balances, shares sum); no account or registration
+  without liquidity. 256 runs × 100 depth (25,600 calls) clean; a fixed handler sequence proves the fee
+  path is reached on both the hook and the vault.
+- `NetHook.t.sol` (phase 3b): range cap per registrant, slot freed by the last removal; griefed-bitmap
+  window close, gas per crossing.
 - `NetVault.t.sol` (phase 3a): meter-only registration (no hook account), round trip, non-transferable
   shares, fees collected to idle, pro-rata shares; **differential fuzz**: a one-LP vault books the same
   net_c / net_f as a hook-accounted twin position (same L, range, flow, checkpoints); exit fee equals the
@@ -56,7 +94,15 @@ withdraw ≈ 529k, rebalance with swap ≈ 791k (median). Sizes: NetHook 21.8 KB
 - `afterInitialize` seeds `cum` with the initial tick from the window start. The spec's `cum = 0` would drag
   the first window mean toward tick 0.
 - `Meter` packs `uint40 lastBlock` and `uint16 window` (per-pool W from the fee tier) into the hot slot.
-- Registration is opt-in via `hookData = 0x01` on add; per-curator range cap not enforced yet.
+- Registration is opt-in via `hookData = 0x01` on add. The `MAX_RANGES_PER_CURATOR = 4` cap counts live
+  registered ranges per registrant: the hookData curator, else the position owner (so meter-only
+  registrations through a shared router all count against the router; vaults call the PoolManager
+  directly). Over the cap the position is simply not registered. The cap does not stop sybil curators:
+  `minRegisterLiquidity` (deploy parameter) and `MIN_WIDTH` are the real griefing cost.
+- `lvrOutsideX128` is stored + 1 so its slot is never zero: the registrant pays the zero → nonzero write
+  and a mean crossing costs ≈ 10.8k gas (was ≈ 28k on a never-crossed tick). With every tick spacing in
+  ±5% registered (81 ranges, 51 ticks crossed at spacing 10) one window close costs ≈ +552k gas; the
+  spec's 160–185k estimate assumed fewer ticks.
 - `secondsGlobal` counts closed windows, including untouched ones.
 - Phase 2 accounts are per v4 position (key = owner, range, salt), opened by register hookData
   `0x01 ++ abi.encode(curator, perfBps)` on a fresh position only. They remain for direct curated
