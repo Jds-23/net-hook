@@ -2,6 +2,7 @@
 pragma solidity ^0.8.26;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {Deployers} from "v4-core/test/utils/Deployers.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
@@ -55,6 +56,8 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     mapping(address => bool) public merged; // the LP's open account has taken a top-up (#22)
     uint256 public carryGrewOnExit; // a withdrawal raised an LP's hwmCarry; must stay 0
     uint256 public carriesSet; // top-ups that crystallised a hurdle (coverage)
+    uint256 public driftBypass; // a guarded deposit / withdraw passed outside MAX_DRIFT_BPS; must stay 0
+    uint256 public emergencyExits; // exits through emergencyWithdraw (coverage)
 
     function setUp() public {
         deployFreshManagerAndRouters();
@@ -71,7 +74,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         modifyLiquidityRouter.modifyLiquidity(
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
-        vault = new NetVault(manager, hook, key, CURATOR, PERF, -2000, 2000, 50);
+        vault = new NetVault(manager, hook, key, CURATOR, PERF, -2000, 2000, 50, 50);
         for (uint256 i; i < 2; i++) {
             MockERC20(Currency.unwrap(currency0)).transfer(lps[i], 1e26);
             MockERC20(Currency.unwrap(currency1)).transfer(lps[i], 1e26);
@@ -208,18 +211,53 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         removes++;
     }
 
+    /// @dev Exact |p/P̂ − 1| ≤ MAX_DRIFT_BPS on the squares (the vault's sqrt-form check is stricter by
+    ///      rounding only).
+    function _withinDrift() internal view returns (bool) {
+        (uint160 s,,,) = manager.getSlot0(id);
+        uint160 h = _sHat();
+        uint256 p = uint256(s) * s * 10_000;
+        uint256 q = uint256(h) * h;
+        uint256 b = vault.MAX_DRIFT_BPS();
+        return p <= q * (10_000 + b) && p >= q * (10_000 - b);
+    }
+
+    /// @dev Swap the live price to exactly P̂ (same block: P̂ does not move).
+    function _toPHat() internal {
+        (uint160 s,,,) = manager.getSlot0(id);
+        uint160 h = _sHat();
+        if (s == h) return;
+        swapRouter.swap(
+            key,
+            SwapParams({zeroForOne: s > h, amountSpecified: -1e30, sqrtPriceLimitX96: h}),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ""
+        );
+    }
+
+    /// @dev #24: outside the drift cap, half the calls bring the live price back to P̂ first (deposits keep
+    ///      happening), the other half check the guard reverts.
     function h_deposit(uint256 who, uint256 amt) external {
         calls++;
         address lp = lps[who % 2];
         uint256 a = bound(amt, 1e16, 1e21);
         bool topUp = vault.balanceOf(lp) > 0;
+        _poke(); // the vault's own poke can close a window and move P̂; read P̂ after it, as the guard does
+        bool drifted = !_withinDrift();
+        if (drifted && amt % 2 == 0) {
+            _toPHat();
+            drifted = false;
+        }
         vm.prank(lp);
         try vault.deposit(a, a, 0) {
+            if (drifted) driftBypass++;
             if (topUp) merged[lp] = true;
             if (topUp && vault.getLp(lp).hwmCarry > 0) carriesSet++;
         } catch {}
     }
 
+    /// @dev Outside the drift cap the guarded withdraw must revert and the LP exits through
+    ///      `emergencyWithdraw`; its fee is bounded by PERF·φ·max(0, H) with H the one it charged (emitted).
     function h_withdraw(uint256 who, uint256 frac, uint256 dt) external {
         calls++;
         address lp = lps[who % 2];
@@ -232,14 +270,39 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         uint256 c0 = currency0.balanceOf(CURATOR);
         uint256 c1 = currency1.balanceOf(CURATOR);
         uint256 carry = vault.getLp(lp).hwmCarry;
-        vm.prank(lp);
-        vault.withdraw(shares, lp);
+        if (_withinDrift()) {
+            vm.prank(lp);
+            vault.withdraw(shares, lp);
+        } else {
+            vm.prank(lp);
+            try vault.withdraw(shares, lp) {
+                driftBypass++;
+            } catch {
+                vm.recordLogs();
+                vm.prank(lp);
+                vault.emergencyWithdraw(shares, lp);
+                h = _chargedH();
+                emergencyExits++;
+            }
+        }
         if (vault.getLp(lp).hwmCarry > carry) carryGrewOnExit++;
         if (shares == sh) merged[lp] = false;
         uint256 fee = _value(currency0.balanceOf(CURATOR) - c0, currency1.balanceOf(CURATOR) - c1);
         feeTaken += fee;
         feeBound += _bound(shares, sh, h);
         exits++;
+    }
+
+    /// @dev H of the last recorded `ExitFee`.
+    function _chargedH() internal returns (int256 h) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = logs.length; i > 0; i--) {
+            if (logs[i - 1].emitter == address(vault) && logs[i - 1].topics[0] == NetVault.ExitFee.selector) {
+                (,,, h) = abi.decode(logs[i - 1].data, (uint256, uint256, int256, int256));
+                return h;
+            }
+        }
+        revert("no ExitFee");
     }
 
     function h_rebalance(int256 center, uint256 width, uint256 amt, bool zfo) external {
@@ -264,6 +327,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     function afterInvariant() external {
         emit log_named_uint("exits", exits);
         emit log_named_uint("top-ups with carry", carriesSet);
+        emit log_named_uint("emergency exits", emergencyExits);
         emit log_named_uint("fees taken (token1)", feeTaken);
         emit log_named_uint("fee bound (token1)", feeBound);
     }
@@ -288,6 +352,26 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         assertLe(feeTaken, feeBound);
     }
 
+    /// @dev The handlers reach the drift paths (#24): after a one-sided move an odd-amount deposit is refused,
+    ///      an even one aligns the price first, and a withdraw goes through `emergencyWithdraw` within the bound.
+    function test_handlers_driftPaths() public {
+        this.h_deposit(0, 1e20);
+        this.h_warp(3600);
+        this.h_noise(20, 4e19);
+        this.h_swap(5e19, true, false); // one-sided: ≈ 10% in p
+        assertFalse(_withinDrift());
+        uint256 sh = vault.balanceOf(lps[1]);
+        this.h_deposit(1, 1e20 + 1); // odd: no align, refused
+        assertEq(vault.balanceOf(lps[1]), sh, "refused outside the cap");
+        this.h_withdraw(0, type(uint256).max, 0);
+        assertEq(emergencyExits, 1, "emergency exit");
+        assertEq(exits, 1);
+        this.h_deposit(1, 1e20); // even: align, then deposit
+        assertGt(vault.balanceOf(lps[1]), sh, "deposited after aligning");
+        assertEq(driftBypass, 0);
+        assertLe(feeTaken, feeBound);
+    }
+
     // ---------------------------------------------------------------- invariants
 
     function invariant_feeBoundedByPerfTimesH() public view {
@@ -303,6 +387,11 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
             if (!merged[lps[i]]) assertEq(p.hwmCarry, 0, "no carry without a top-up");
             if (p.entryTs == 0) assertEq(p.hwmCarry, 0, "closed account holds no carry");
         }
+    }
+
+    /// @dev #24: deposit and withdraw never pass with the live price outside MAX_DRIFT_BPS of P̂.
+    function invariant_driftGuard() public view {
+        assertEq(driftBypass, 0, "guarded vault action outside the drift cap");
     }
 
     function invariant_meterNeverRevertsASwap() public view {
