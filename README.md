@@ -87,6 +87,16 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
   swap passes with cap b and reverts with cap b − 1 (same cost and V in the error), and the passing one
   books the cost to net_c pro rata; a cap of 0 still allows a roll without a swap; a large dump above
   the default 50 bp reverts and moves nothing.
+  Drift guard (#24): constructor bound (1,000 ok, 1,001 reverts). Deposit and withdraw pass 1 wei of √p
+  inside the exact price bound and revert with `Drift` 1 wei outside, on both sides. The check is on
+  price, not √p (+49 ticks passes, +50 reverts, −50 passes, −51 reverts). A fuzz against the exact bound
+  on squares shows the guard is never lenient and never stricter than 1e-8 in p. The guard clears once P̂
+  catches up. `emergencyWithdraw` equals `withdraw` at p = P̂, passes at ±2% drift for at least the fee at
+  P̂, and charges more (H at the live price) when H binds. Fuzz and scenario tests that move the price
+  one-sidedly swap it back to P̂ before a vault action. Invariant handlers: a deposit outside the cap
+  either aligns the price first or must revert; a withdraw outside the cap must revert and then exits
+  through `emergencyWithdraw`, bounded by PERF·φ·max(0, H) with the H it charged (from `ExitFee`).
+  `invariant_driftGuard` checks that no guarded action passed outside the cap.
   HWM carry (#22): a top-up after MIN_HOLD crystallises the hurdle into `hwmCarry` and matches the
   reference model, and a top-up inside MIN_HOLD sets no carry. An under-water top-up pays less than
   the new lot alone while the loss lot has not recovered, and once it has, pays no less than the loss
@@ -115,9 +125,11 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
 | beforeSwap, window close, steady state | 54,963 (once per 10 min per pool; phase 1: 35,405, +Φ_G: 2 `extsload` + 3 SSTOREs) |
 | beforeSwap, very first window close of a pool | 126,590 (one-time: storage goes from zero to nonzero) |
 
-Vault, whole transaction (test gas report, includes the PoolManager and hook frames): deposit ≈ 634k,
-withdraw ≈ 524k, rebalance with swap ≈ 808k (median; the test mix changed in #17). Runtime sizes
-(`forge build --sizes`): NetHook 14,310 B (22,583 B before #17 removed the accounts), NetVault 23,646 B (23,442 B before #23, 22,981 B before #22).
+Vault, whole transaction (test gas report, includes the PoolManager and hook frames): deposit ≈ 627k,
+withdraw ≈ 427k, emergencyWithdraw ≈ 557k (two fee evaluations), rebalance ≈ 661k (median; the test mix
+changed in #17 and #24). Runtime sizes (`forge build --sizes`): NetHook 14,310 B (22,583 B before #17
+removed the accounts), NetVault 24,374 B, 202 B under EIP-170 (23,646 B before #24, 23,442 B before #23,
+22,981 B before #22).
 
 ## Deviations from the spec
 - `afterInitialize` seeds `cum` with the initial tick from the window start. The spec's `cum = 0` would drag
@@ -142,7 +154,13 @@ withdraw ≈ 524k, rebalance with swap ≈ 808k (median; the test mix changed in
   registered meter-only), and the fee is paid on redemption in ERC20s.
   The trust anchor is the vault's fixed code; there is no factory/registry yet.
 - Vault shares are priced at P̂ while liquidity enters at the live price. When the two differ, a depositor
-  gains or loses that gap against existing LPs (≈ 1e-6 relative in tests). Not yet guarded.
+  gains or loses that gap against existing LPs. Guarded (#24): `deposit` and `withdraw` revert with
+  `Drift()` if `|p/P̂ − 1| > MAX_DRIFT_BPS`, measured on price from the sqrt prices
+  (`⌈|s − ŝ|·(s + ŝ)/ŝ⌉·10⁴ ≤ MAX_DRIFT_BPS·ŝ`, rounded toward reverting). `MAX_DRIFT_BPS` is a constructor
+  immutable (default 50 in the deploy scripts, ≤ 1,000: past 10% a depositor could take a material cut of
+  the other LPs). `emergencyWithdraw` skips the check so LPs cannot be locked in by a stale P̂ or a stuck
+  pool. It returns the same pro-rata tokens and charges exit fee = max(fee at P̂, fee at the live price),
+  so it is never cheaper than the guarded exit.
 - Vault curator side is booked by per-share indices at each vault action; token0 fees are valued at the
   P̂ of the sync that collects them.
 - Rebalance cost = value paid − value received in the curator's swap, at P̂, if positive (gains are not

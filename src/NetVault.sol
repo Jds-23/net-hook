@@ -46,6 +46,8 @@ contract NetVault is ERC20, IUnlockCallback {
     error InsufficientShares();
     error RebalCapTooHigh(uint16 bps);
     error RebalCostTooHigh(uint256 cost, uint256 value);
+    error DriftCapTooHigh();
+    error Drift();
 
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
@@ -55,10 +57,11 @@ contract NetVault is ERC20, IUnlockCallback {
     uint8 internal constant DEPOSIT = 0;
     uint8 internal constant WITHDRAW = 1;
     uint8 internal constant REBALANCE = 2;
+    uint8 internal constant EMERGENCY = 3;
     bytes internal constant REGISTER = hex"01"; // meter-only registration
     uint256 internal constant Q64 = 1 << 64;
     uint256 internal constant H_DUST_DIV = 1_000_000; // as the hook: H_DUST = deposited value / 1e6
-    uint16 internal constant REBAL_CAP_LIMIT = 1_000; // MAX_REBAL_COST_BPS ≤ 10% (see constructor)
+    uint16 internal constant CAP_LIMIT = 1_000; // MAX_REBAL_COST_BPS, MAX_DRIFT_BPS ≤ 10% (see constructor)
 
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
@@ -66,6 +69,8 @@ contract NetVault is ERC20, IUnlockCallback {
     uint16 public immutable perfBps;
     /// @notice Max rebalance swap cost at P̂, in bps of the vault's value at P̂ before the swap (#23).
     uint16 public immutable MAX_REBAL_COST_BPS;
+    /// @notice Max |p/P̂ − 1| (live pool price vs P̂), in bps, for `deposit` and `withdraw` (#24).
+    uint16 public immutable MAX_DRIFT_BPS;
     PoolId public immutable id;
     Currency internal immutable c0;
     Currency internal immutable c1;
@@ -120,17 +125,22 @@ contract NetVault is ERC20, IUnlockCallback {
         uint16 _perfBps,
         int24 _tickLower,
         int24 _tickUpper,
-        uint16 _maxRebalCostBps
+        uint16 _maxRebalCostBps,
+        uint16 _maxDriftBps
     ) ERC20("Net vault share", "NETV", 18) {
         if (key_.currency0.isAddressZero()) revert NativeUnsupported();
         if (_perfBps > _hook.MAX_PERF_BPS()) revert NetHook.PerfTooHigh(_perfBps);
         // A cap above 10% of the vault per rebalance would not stop a curator draining principal.
-        if (_maxRebalCostBps > REBAL_CAP_LIMIT) revert RebalCapTooHigh(_maxRebalCostBps);
+        if (_maxRebalCostBps > CAP_LIMIT) revert RebalCapTooHigh(_maxRebalCostBps);
+        // Shares are priced at P̂ while liquidity moves at the live price; past 10% the guard would let a
+        // depositor take a material cut of the other LPs' value. `_checkDrift` also relies on cap < 300%.
+        if (_maxDriftBps > CAP_LIMIT) revert DriftCapTooHigh();
         poolManager = _poolManager;
         hook = _hook;
         curator = _curator;
         perfBps = _perfBps;
         MAX_REBAL_COST_BPS = _maxRebalCostBps;
+        MAX_DRIFT_BPS = _maxDriftBps;
         id = key_.toId();
         c0 = key_.currency0;
         c1 = key_.currency1;
@@ -161,10 +171,22 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     /// @notice Redeem `shares` for the caller's pro-rata part of the position and idle balances.
+    ///         Reverts with `Drift` if the live price is more than MAX_DRIFT_BPS away from P̂.
     function withdraw(uint256 shares, address to) external returns (uint256 amount0, uint256 amount1) {
-        (amount0, amount1) = abi.decode(
-            poolManager.unlock(abi.encode(WITHDRAW, abi.encode(msg.sender, shares, to))), (uint256, uint256)
-        );
+        return _exitVia(WITHDRAW, shares, to);
+    }
+
+    /// @notice `withdraw` without the drift check, so LPs cannot be locked in by a stale P̂ or a stuck
+    ///         pool. The tokens out are the same pro-rata share; the exit fee is the larger of the fees
+    ///         priced at P̂ and at the live price (worse of the two for the LP), so it cannot be used
+    ///         to dodge the fee.
+    function emergencyWithdraw(uint256 shares, address to) external returns (uint256 amount0, uint256 amount1) {
+        return _exitVia(EMERGENCY, shares, to);
+    }
+
+    function _exitVia(uint8 action, uint256 shares, address to) internal returns (uint256, uint256) {
+        return
+            abi.decode(poolManager.unlock(abi.encode(action, abi.encode(msg.sender, shares, to))), (uint256, uint256));
     }
 
     /// @notice Curator: move the vault to [lo, hi), optionally swapping idle tokens through the pool on the
@@ -190,7 +212,7 @@ contract NetVault is ERC20, IUnlockCallback {
             return abi.encode(_rebalance(lo, hi, sp));
         }
         (address lp_, uint256 shares, address to) = abi.decode(args, (address, uint256, address));
-        (uint256 o0, uint256 o1) = _withdraw(lp_, shares, to);
+        (uint256 o0, uint256 o1) = _withdraw(lp_, shares, to, action == EMERGENCY);
         return abi.encode(o0, o1);
     }
 
@@ -239,6 +261,19 @@ contract NetVault is ERC20, IUnlockCallback {
 
     function _sHat() internal view returns (uint160 s) {
         (s,) = hook.closeState(id);
+    }
+
+    /// @dev Revert with `Drift` unless |p/p̂ − 1| ≤ MAX_DRIFT_BPS, with p the live price (√p = s) and p̂ = P̂
+    ///      (√p̂ = h). From the sqrt prices: |p/p̂ − 1| = |s² − h²|/h² = |s − h|·(s + h)/h², so the check is
+    ///          ⌈|s − h|·(s + h)/h⌉ · 10_000 ≤ MAX_DRIFT_BPS · h
+    ///      The division rounds up, so the check rounds toward reverting. |s − h| > h means p/p̂ > 4, far past
+    ///      any cap (≤ 10%); it reverts early, which also bounds the mulDiv.
+    function _checkDrift(uint160 h) internal view returns (uint160 s) {
+        (s,,,) = poolManager.getSlot0(id);
+        uint256 d = s > h ? s - h : h - s;
+        if (d > h || FullMath.mulDivRoundingUp(d, uint256(s) + h, h) * 10_000 > uint256(MAX_DRIFT_BPS) * h) {
+            revert Drift();
+        }
     }
 
     /// @dev Token1 value of the whole vault at √P̂.
@@ -441,6 +476,7 @@ contract NetVault is ERC20, IUnlockCallback {
 
     function _deposit(address lp, uint256 a0Max, uint256 a1Max, uint256 minShares) internal returns (uint256 shares) {
         uint160 s = _sHat();
+        _checkDrift(s);
         uint256 vBefore = _vaultValue(s);
         (uint256 x0, uint256 y0) = _addLiquidity(lp, a0Max, a1Max);
         uint256 v = NetMath.value0(x0, s, false) + y0;
@@ -561,13 +597,18 @@ contract NetVault is ERC20, IUnlockCallback {
         if (paid > recv) cost = paid - recv;
     }
 
-    function _withdraw(address lp, uint256 shares, address to) internal returns (uint256 out0, uint256 out1) {
+    /// @dev `emergency` skips the drift check and charges the larger of the fees at P̂ and at the live price
+    ///      (excess and H emitted are the charged ones). The fee is token1 value, split at P̂ either way.
+    function _withdraw(address lp, uint256 shares, address to, bool emergency)
+        internal
+        returns (uint256 out0, uint256 out1)
+    {
         uint256 shBefore = balanceOf[lp];
         if (shares == 0 || shares > shBefore) revert InsufficientShares();
         Lp memory p = lps[lp];
         _checkpoint(p, idx, _bench(), shBefore);
         uint160 s = _sHat();
-        (uint256 fee, int256 excess, int256 h) = _perfFee(p, shares, shBefore, _vaultValue(s), s);
+        (uint256 fee, int256 excess, int256 h) = _exitFee(p, shares, shBefore, s, emergency);
 
         (out0, out1) = _redeem(shares);
         _burn(lp, shares);
@@ -584,6 +625,20 @@ contract NetVault is ERC20, IUnlockCallback {
         _send(out0, out1, to);
         emit ExitFee(lp, f0, f1, excess, h);
         emit Withdrawn(lp, shares, out0, out1);
+    }
+
+    function _exitFee(Lp memory p, uint256 shares, uint256 sh, uint160 s, bool emergency)
+        internal
+        view
+        returns (uint256 fee, int256 excess, int256 h)
+    {
+        if (!emergency) _checkDrift(s);
+        (fee, excess, h) = _perfFee(p, shares, sh, _vaultValue(s), s);
+        if (emergency) {
+            (uint160 sLive,,,) = poolManager.getSlot0(id);
+            (uint256 fL, int256 eL, int256 hL) = _perfFee(p, shares, sh, _vaultValue(sLive), sLive);
+            if (fL > fee) (fee, excess, h) = (fL, eL, hL);
+        }
     }
 
     function _send(uint256 a0, uint256 a1, address to) internal {
