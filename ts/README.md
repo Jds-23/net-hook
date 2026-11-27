@@ -1,0 +1,105 @@
+# Net hook TypeScript SDK and CLI
+
+`ts/` holds two private pnpm packages for the Net hook deployment on Unichain Sepolia (chain 1301).
+
+| Package | Path | Contents |
+|---|---|---|
+| `@net-hook/sdk` | `packages/sdk` | viem actions for `NetHook` and `NetVault`, ABIs, deployment addresses |
+| `@net-hook/cli` | `packages/cli` | The `net` command, built with incur |
+
+## Requirements
+
+- Node 23.6 or later. Node runs the `.ts` sources directly, so there is no build step.
+- pnpm 10.
+- Foundry. `pnpm gen` runs `forge build`, and the tests start `anvil`.
+
+## Scripts
+
+Run these from `ts/`.
+
+| Command | Does |
+|---|---|
+| `pnpm install` | Installs both packages. |
+| `pnpm gen` | Builds the contracts and writes `packages/sdk/src/generated.ts` from the forge artifacts. |
+| `pnpm typecheck` | Runs `tsc` in both packages. |
+| `pnpm check` | Runs Biome. |
+| `pnpm test` | Runs vitest in both packages against an anvil fork of Unichain Sepolia. |
+| `pnpm net <command>` | Runs the CLI. |
+
+The tests fork `https://sepolia.unichain.org` unless `FORK_URL` is set. They fail if the RPC is not reachable.
+
+## CLI
+
+	pnpm net status
+	PRIVATE_KEY=0x... pnpm net faucet 100
+	PRIVATE_KEY=0x... pnpm net deposit 10 10
+	pnpm net lp 0x92FF938f4f2724bC09bb7f72610d8789e324cE44 --format json
+
+### Commands
+
+| Command | Signer | Output |
+|---|---|---|
+| `meter` | no | Window length, window id, mean tick and price, EWMA rate, `lvrGlobalX128`, `secondsGlobal`, `phiGX128` |
+| `status` | no | Vault range, curator, `perfBps`, liquidity, idle balances, total shares, total value in token1 |
+| `lp [address]` | if `address` is omitted | Shares, deposits, pending net for the curator side and the benchmark, exit fee preview |
+| `faucet [amount]` | yes | Mints `amount` (default 1000) of both mock tokens to the signer |
+| `deposit <amount0> <amount1> [--min-shares]` | yes | Approves each token for exactly the missing allowance, deposits, and prints the minted shares |
+| `withdraw [shares] [--all] [--to]` | yes | Redeems shares and prints the exit fee that the vault charged |
+| `rebalance --lo --hi [--zero-for-one \| --one-for-zero] [--amount] [--limit-tick]` | curator | Moves the vault to `[lo, hi)`. A swap of `--amount` exact input runs first if a direction is given. |
+| `history [--lp] [--from-block \| --blocks] [--block-range]` | no | Vault `Deposited`, `Withdrawn`, `Rebalanced`, `ExitFee`, and pool `WindowClosed` events, oldest first |
+| `watch` | no | Streams the same events as `history` until you stop it |
+
+Amounts are decimal strings in token units (18 decimals). With `--raw`, they are integers. X128 and X32 values are always raw.
+
+`history` reads from the deployment block by default. It requests 1000 blocks per `eth_getLogs` call, which is the public RPC limit. With `--lp`, it returns only that LP's events.
+
+### Global options
+
+| Option | Default |
+|---|---|
+| `--rpc-url` | `https://sepolia.unichain.org` |
+| `--hook` | `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81` |
+| `--vault` | `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197` |
+| `--private-key` | `PRIVATE_KEY` env |
+| `--account` | none. Names a Foundry keystore in `~/.foundry/keystores`. |
+| `--raw` | off |
+
+The CLI picks the signer in this order.
+
+1. `--private-key`.
+2. The `PRIVATE_KEY` environment variable.
+3. The keystore that `--account` names. The password comes from `ETH_PASSWORD`, or from a prompt that does not echo.
+
+incur adds `--format <toon|json|yaml|md|jsonl>`, `--schema`, `--llms`, and `--mcp`. Every command declares an output schema, so `net --mcp` serves all commands as MCP tools.
+
+## SDK
+
+	import { getDeployment, netActions, netWalletActions } from '@net-hook/sdk'
+	import { createPublicClient, createWalletClient, http } from 'viem'
+	import { privateKeyToAccount } from 'viem/accounts'
+	import { unichainSepolia } from 'viem/chains'
+
+	const d = getDeployment(unichainSepolia.id)
+	const client = createPublicClient({ chain: unichainSepolia, transport: http() }).extend(netActions())
+	const lp = await client.getLp({ vault: d.vault, lp: '0x...' })
+
+	const wallet = createWalletClient({ chain: unichainSepolia, transport: http(), account: privateKeyToAccount('0x...') })
+		.extend(netWalletActions())
+	await wallet.deposit({ vault: d.vault, token0: d.token0, token1: d.token1, amount0Max: 10n ** 19n, amount1Max: 10n ** 19n })
+
+Each action is also a standalone function that takes the client as its first argument, for example `getLp(client, { vault, lp })`. Actions return raw `bigint` values.
+
+| Action | Contract | Returns |
+|---|---|---|
+| `getMeter`, `getMeanTick`, `getPhiG`, `getCloseState`, `getGrowth` | `NetHook` | Meter state for `poolId` |
+| `getAccount`, `isRegistered`, `getPositionPendingNet` | `NetHook` | State for one `positionKey` |
+| `getVault` | `NetVault` | Range, curator, `perfBps`, `poolId`, idle balances, liquidity, total supply, total value |
+| `getLp`, `getPendingTotals`, `getPendingNet`, `previewExitFee` | `NetVault` | State for one LP |
+| `getHistory`, `watchEvents` | both | Decoded events, as in the CLI |
+| `deposit`, `withdraw`, `rebalance` | `NetVault` | Transaction hash |
+| `mint` | mock ERC-20 | Transaction hash |
+| `ensureAllowance` | ERC-20 | Approval hash, or `undefined` if the allowance was enough |
+
+`buildSwapParams({ zeroForOne, amountIn, limitTick? })` builds the exact-input `SwapParams` that `rebalance` sends. Without `limitTick`, the price limit is the v4 minimum or maximum. `getSqrtPriceAtTick` is a port of v4 `TickMath.getSqrtPriceAtTick`.
+
+`rebalance` reverts in the client if the signer is not the vault curator.

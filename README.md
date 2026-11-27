@@ -13,6 +13,7 @@ fees − LVR above a full-range benchmark. Design: `../fixes/net-v2-spec.md`.
 | 3c | Invariant run (4.10, 4.8) | done (same branch) |
 | 3d | Unichain Sepolia deploy | deployed 2026-11-21 (see Deployments) |
 | 3e | Demo | todo |
+| ts | TypeScript SDK and `net` CLI (viem, ox, incur), see `ts/README.md` | done (branches `feat/ts-1-scaffold` to `feat/ts-5-docs`) |
 
 ## Run
 ```
