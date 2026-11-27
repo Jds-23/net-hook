@@ -33,14 +33,18 @@ export function AccountFooter() {
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-1 text-th_base">
+      <div className="text-th_base">
         <Address value={address} />
+      </div>
+      <GetTokens />
+      <div className="flex items-center justify-between gap-1 text-th_base-secondary text-xs">
+        <span>7702 account · {chain.name}</span>
         <Button
           variant="ghost"
-          size="icon-sm"
+          size="icon-xs"
           aria-label="Reset account"
           title="Reset account"
-          className="text-th_base-secondary"
+          className="shrink-0 text-th_base-secondary"
           onClick={() => {
             if (window.confirm('Reset the demo account? A new key and address are generated.')) reset()
           }}
@@ -48,8 +52,6 @@ export function AccountFooter() {
           <RotateCcw />
         </Button>
       </div>
-      <GetTokens />
-      <span className="text-th_base-secondary text-xs">7702 account · {chain.name}</span>
     </div>
   )
 }

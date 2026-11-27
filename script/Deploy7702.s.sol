@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+
+import {Script, console} from "forge-std/Script.sol";
+import {Vm} from "forge-std/Vm.sol";
+import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
+import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
+import {Hooks} from "v4-core/src/libraries/Hooks.sol";
+import {TickMath} from "v4-core/src/libraries/TickMath.sol";
+import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
+import {PoolKey} from "v4-core/src/types/PoolKey.sol";
+import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
+import {Currency} from "v4-core/src/types/Currency.sol";
+import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
+import {PoolModifyLiquidityTest} from "v4-core/src/test/PoolModifyLiquidityTest.sol";
+import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
+import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
+import {ERC20} from "solmate/src/tokens/ERC20.sol";
+
+import {NetHook} from "../src/NetHook.sol";
+import {NetVault} from "../src/NetVault.sol";
+import {BatchExecutor} from "./BatchExecutor.sol";
+
+/// @notice Same deployment as Deploy.s.sol, sent as EIP-7702 batches from an EOA delegated to
+///         BatchExecutor. Every contract is created through the CREATE2 factory, so all addresses are
+///         known up front; calls that need msg.sender = EOA (mint, approve, initialize, liquidity,
+///         deposit) run inside the batch, where the EOA calls itself.
+/// @dev This script never broadcasts. forge simulates under cancun (solc 0.8.26), which cannot run a
+///      7702-delegated EOA, so it dry-runs the batches with vm.etch(EOA, executor runtime) and writes
+///      the calldata to broadcast/7702/ for `cast send`:
+///        EOA=<addr> forge script script/Deploy7702.s.sol --rpc-url https://sepolia.unichain.org
+///        cast send 0x4e59b44847b379578588920cA78FbF26c0B4956C $(cat broadcast/7702/executor.hex) --account <acct>
+///        cast send $EOA $(cat broadcast/7702/batchA.hex) --auth <executor> --account <acct>   # delegate + A
+///        cast send $EOA $(cat broadcast/7702/batchB.hex) --account <acct>
+///        cast send $EOA $(cat broadcast/7702/smoke.hex) --account <acct>   # optional ExitFeeCharged smoke
+contract Deploy7702 is Script {
+    using StateLibrary for IPoolManager;
+    using PoolIdLibrary for PoolKey;
+
+    address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
+    address constant UNICHAIN_SEPOLIA_POOL_MANAGER = 0x00B036B58a818B1BC34d502D3fE730Db729e62AC;
+    string constant OUT = "broadcast/7702/";
+
+    struct Plan {
+        address eoa;
+        IPoolManager pm;
+        uint128 minL;
+        address executor;
+        bytes32 hookSalt;
+        address hook;
+        address t0;
+        address t1;
+        address lpRouter;
+        address swapRouter;
+        address vault;
+        PoolKey key;
+    }
+
+    function run() external {
+        Plan memory p;
+        p.eoa = vm.envAddress("EOA");
+        p.pm = IPoolManager(vm.envOr("POOL_MANAGER", UNICHAIN_SEPOLIA_POOL_MANAGER));
+        p.minL = uint128(vm.envOr("MIN_REGISTER_L", uint256(1e15)));
+        require(address(p.pm).code.length > 0, "no PoolManager at POOL_MANAGER");
+        require(CREATE2_DEPLOYER.code.length > 0, "no CREATE2 factory");
+        _addresses(p);
+
+        BatchExecutor.Call[] memory a = _batchA(p);
+        BatchExecutor.Call[] memory b = _batchB(p);
+        BatchExecutor.Call[] memory smoke = _smoke(p);
+
+        vm.createDir(OUT, true);
+        vm.writeFile(
+            string.concat(OUT, "executor.hex"),
+            vm.toString(abi.encodePacked(bytes32(0), type(BatchExecutor).creationCode))
+        );
+        vm.writeFile(string.concat(OUT, "batchA.hex"), vm.toString(abi.encodeCall(BatchExecutor.execute, (a))));
+        vm.writeFile(string.concat(OUT, "batchB.hex"), vm.toString(abi.encodeCall(BatchExecutor.execute, (b))));
+        vm.writeFile(string.concat(OUT, "smoke.hex"), vm.toString(abi.encodeCall(BatchExecutor.execute, (smoke))));
+
+        _dryRun(p, a, b, smoke);
+        _log(p);
+    }
+
+    // ------------------------------------------------------------------ addresses
+
+    function _addresses(Plan memory p) internal view {
+        p.executor = _c2(bytes32(0), type(BatchExecutor).creationCode);
+        uint160 flags = uint160(
+            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+                | Hooks.AFTER_REMOVE_LIQUIDITY_RETURNS_DELTA_FLAG
+        );
+        (p.hook, p.hookSalt) = _mine(flags, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL)));
+        address ta = _c2(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
+        address tb = _c2(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
+        (p.t0, p.t1) = ta < tb ? (ta, tb) : (tb, ta);
+        p.lpRouter = _c2(_salt(p, "lpRouter"), _lpRouterCode(p));
+        p.swapRouter = _c2(_salt(p, "swapRouter"), _swapRouterCode(p));
+        p.key = PoolKey({
+            currency0: Currency.wrap(p.t0),
+            currency1: Currency.wrap(p.t1),
+            fee: 500,
+            tickSpacing: 10,
+            hooks: IHooks(p.hook)
+        });
+        p.vault = _c2(_salt(p, "vault"), _vaultCode(p));
+    }
+
+    /// @dev HookMiner.find, minus its "no code yet" filter: the first matching salt is stable across
+    ///      reruns, so a resumed run finds the hook it already deployed instead of mining a new one.
+    function _mine(uint160 flags, bytes memory initCode) internal pure returns (address hook, bytes32 salt) {
+        bytes32 h = keccak256(initCode);
+        for (uint256 i; i < 160_444; i++) {
+            hook = vm.computeCreate2Address(bytes32(i), h, CREATE2_DEPLOYER);
+            if (uint160(hook) & Hooks.ALL_HOOK_MASK == flags) return (hook, bytes32(i));
+        }
+        revert("could not mine hook salt");
+    }
+
+    /// @dev EOA-scoped salts: a rerun from another EOA never collides with this deployment.
+    function _salt(Plan memory p, string memory tag) internal pure returns (bytes32) {
+        return keccak256(abi.encode(p.eoa, tag));
+    }
+
+    function _c2(bytes32 salt, bytes memory initCode) internal pure returns (address) {
+        return vm.computeCreate2Address(salt, keccak256(initCode), CREATE2_DEPLOYER);
+    }
+
+    function _tokenCode(string memory name, string memory sym) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(MockERC20).creationCode, abi.encode(name, sym, uint8(18)));
+    }
+
+    function _lpRouterCode(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(PoolModifyLiquidityTest).creationCode, abi.encode(p.pm));
+    }
+
+    function _swapRouterCode(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(PoolSwapTest).creationCode, abi.encode(p.pm));
+    }
+
+    function _vaultCode(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodePacked(
+            type(NetVault).creationCode, abi.encode(p.pm, p.hook, p.key, p.eoa, uint16(2000), int24(-2000), int24(2000))
+        );
+    }
+
+    // ------------------------------------------------------------------ batches
+
+    function _create(bytes32 salt, bytes memory initCode) internal pure returns (BatchExecutor.Call memory) {
+        return BatchExecutor.Call(CREATE2_DEPLOYER, 0, abi.encodePacked(salt, initCode));
+    }
+
+    function _call(address target, bytes memory data) internal pure returns (BatchExecutor.Call memory) {
+        return BatchExecutor.Call(target, 0, data);
+    }
+
+    /// @dev Deploys: hook, tokens, routers.
+    function _batchA(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
+        c = new BatchExecutor.Call[](5);
+        c[0] = _create(p.hookSalt, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL)));
+        c[1] = _create(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
+        c[2] = _create(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
+        c[3] = _create(_salt(p, "lpRouter"), _lpRouterCode(p));
+        c[4] = _create(_salt(p, "swapRouter"), _swapRouterCode(p));
+    }
+
+    /// @dev Vault, then the EOA's setup: mint, approvals, pool init, background liquidity, first deposit.
+    function _batchB(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
+        c = new BatchExecutor.Call[](12);
+        uint256 i;
+        c[i++] = _create(_salt(p, "vault"), _vaultCode(p));
+        c[i++] = _call(p.t0, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
+        c[i++] = _call(p.t1, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
+        address[3] memory spenders = [p.lpRouter, p.swapRouter, p.vault];
+        for (uint256 j; j < 3; j++) {
+            c[i++] = _call(p.t0, abi.encodeCall(ERC20.approve, (spenders[j], type(uint256).max)));
+            c[i++] = _call(p.t1, abi.encodeCall(ERC20.approve, (spenders[j], type(uint256).max)));
+        }
+        c[i++] = _call(address(p.pm), abi.encodeCall(IPoolManager.initialize, (p.key, TickMath.getSqrtPriceAtTick(0))));
+        c[i++] = _call(
+            p.lpRouter,
+            abi.encodeWithSignature(
+                "modifyLiquidity((address,address,uint24,int24,address),(int24,int24,int256,bytes32),bytes)",
+                p.key,
+                ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}),
+                bytes("")
+            )
+        );
+        c[i++] = _call(p.vault, abi.encodeCall(NetVault.deposit, (1e20, 1e20, 0)));
+        assert(i == c.length);
+    }
+
+    /// @dev Curated add then remove in one tx: fee 0 (same block), but ExitFeeCharged must fire.
+    function _smoke(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
+        c = new BatchExecutor.Call[](2);
+        bytes32 salt = bytes32(uint256(0x5307e));
+        string memory sig = "modifyLiquidity((address,address,uint24,int24,address),(int24,int24,int256,bytes32),bytes)";
+        c[0] = _call(
+            p.lpRouter,
+            abi.encodeWithSignature(
+                sig,
+                p.key,
+                ModifyLiquidityParams({tickLower: -1000, tickUpper: 1000, liquidityDelta: 1e18, salt: salt}),
+                abi.encodePacked(bytes1(0x01), abi.encode(p.eoa, uint16(2000)))
+            )
+        );
+        c[1] = _call(
+            p.lpRouter,
+            abi.encodeWithSignature(
+                sig,
+                p.key,
+                ModifyLiquidityParams({tickLower: -1000, tickUpper: 1000, liquidityDelta: -1e18, salt: salt}),
+                bytes("")
+            )
+        );
+    }
+
+    // ------------------------------------------------------------------ dry run
+
+    function _dryRun(
+        Plan memory p,
+        BatchExecutor.Call[] memory a,
+        BatchExecutor.Call[] memory b,
+        BatchExecutor.Call[] memory smoke
+    ) internal {
+        require(p.eoa.code.length == 0 || p.eoa.code.length == 23, "EOA has unexpected code");
+        vm.etch(p.eoa, type(BatchExecutor).runtimeCode);
+        if (p.hook.code.length == 0) console.log("gas batch A  ", _exec(p.eoa, a));
+        else console.log("batch A      already on-chain, skipped");
+        require(p.hook.code.length > 0 && p.lpRouter.code.length > 0 && p.swapRouter.code.length > 0, "A");
+        if (p.vault.code.length == 0) console.log("gas batch B  ", _exec(p.eoa, b));
+        else console.log("batch B      already on-chain, skipped");
+        (uint160 sqrtP,,,) = p.pm.getSlot0(p.key.toId());
+        require(sqrtP == TickMath.getSqrtPriceAtTick(0), "pool not initialised");
+        require(NetVault(p.vault).balanceOf(p.eoa) > 0, "no vault shares");
+        require(NetVault(p.vault).curator() == p.eoa, "curator");
+        vm.recordLogs();
+        console.log("gas smoke    ", _exec(p.eoa, smoke));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bool seen;
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == p.hook && logs[i].topics[0] == NetHook.ExitFeeCharged.selector) seen = true;
+        }
+        require(seen, "smoke: no ExitFeeCharged");
+    }
+
+    function _exec(address eoa, BatchExecutor.Call[] memory c) internal returns (uint256 used) {
+        uint256 g = gasleft();
+        vm.prank(eoa);
+        BatchExecutor(payable(eoa)).execute(c);
+        used = g - gasleft();
+    }
+
+    function _log(Plan memory p) internal pure {
+        console.log("EOA          ", p.eoa);
+        console.log("executor     ", p.executor);
+        console.log("PoolManager  ", address(p.pm));
+        console.log("NetHook      ", p.hook);
+        console.log("token0       ", p.t0);
+        console.log("token1       ", p.t1);
+        console.log("lpRouter     ", p.lpRouter);
+        console.log("swapRouter   ", p.swapRouter);
+        console.log("NetVault     ", p.vault);
+        console.log("poolId");
+        console.logBytes32(PoolId.unwrap(p.key.toId()));
+    }
+}

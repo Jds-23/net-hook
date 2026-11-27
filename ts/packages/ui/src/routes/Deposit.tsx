@@ -15,10 +15,10 @@ import { errorMessage, tokens } from '@/lib/format.ts'
 import {
   deployment,
   parseAmount,
+  useAllowances,
   usePublicNet,
   useTokenBalances,
   useTokenSymbols,
-  useVaultAllowances,
 } from '@/lib/net.ts'
 import { useUserOp } from '@/lib/userOp.ts'
 
@@ -29,7 +29,7 @@ function Deposit() {
   const { address } = useAccount()
   const [s0, s1] = useTokenSymbols()
   const balances = useTokenBalances()
-  const allowances = useVaultAllowances()
+  const allowances = useAllowances(deployment.vault)
   const op = useUserOp()
   const [v0, setV0] = useState('')
   const [v1, setV1] = useState('')

@@ -22,6 +22,7 @@ forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org            # fork dry run
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org \
   --broadcast --browser --sender <wallet address> --slow                         # browser wallet
+script/deploy7702.sh [keystore account]   # current deployment: keystore EOA, 7702-batched, resumable
 ```
 With `--browser` forge serves a signing page on localhost:9545 and asks the wallet to confirm each of the
 17 transactions in order (`--slow` waits for each receipt). `--sender` must be the connected wallet, so
@@ -32,21 +33,26 @@ pool with background liquidity and a `NetVault` (broadcaster = curator) with a f
 (default 1e15).
 
 ## Deployments
-Unichain Sepolia (chain 1301), 2026-11-21, `script/Deploy.s.sol`, curator / deployer
-`0x92FF938f4f2724bC09bb7f72610d8789e324cE44`.
+Unichain Sepolia (chain 1301), 2026-11-23, `script/deploy7702.sh` (`script/Deploy7702.s.sol`), curator /
+deployer `0x7b8D2fFc2d9eAe55142Ac2c8b71845Ae4de0604c`, an EOA delegated with EIP-7702 to `BatchExecutor`
+`0x4843FeAaB1a828Bf2FdDc09DeE008FF982512b6a`. Every contract is created through the CREATE2 factory, in 3
+transactions (executor, delegation + deploys, setup); deploy block 68496985. Emits `ExitFeeCharged`. The
+2026-11-21 deployment (hook `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81`, old `ExitFee` event) is superseded.
 
 | Contract | Address |
 |---|---|
 | PoolManager (Uniswap) | `0x00B036B58a818B1BC34d502D3fE730Db729e62AC` |
-| NetHook (`minRegisterLiquidity` 1e15) | `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81` |
-| token0 (NTB, mock) | `0x2cEF51aFEF3DCEbBb14f1a19Ab0a5d8416bEa67f` |
-| token1 (NTA, mock) | `0xC810A6Ee786c4afC611cb09a10D751c9b0943714` |
-| PoolModifyLiquidityTest | `0x743DFcC84c500D15d4299011486F1d04f4785D44` |
-| PoolSwapTest | `0x17F0648dECb48b3ACc509211c8C1e5f72De788b1` |
-| NetVault (±2000 ticks, PERF 20%) | `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197` |
+| V4Quoter (Uniswap) | `0x56dcd40a3f2d466f48e7f48bdbe5cc9b92ae4472` |
+| StateView (Uniswap) | `0xc199f1072a74d4e905aba1a84d9a45e2546b6222` |
+| NetHook (`minRegisterLiquidity` 1e15) | `0x196cC4B275F7D9778C504C5c815C1Da3aC231F81` |
+| token0 (NTB, mock) | `0x12546E8fAc640881f5E1bA783Dc0f46b69541D76` |
+| token1 (NTA, mock) | `0xFaAfD49aDE444981A23052b428e14fFe3e986328` |
+| PoolModifyLiquidityTest | `0x4B19b8933D13710F36E058b656862776a450186B` |
+| PoolSwapTest | `0x7d7AC71d302c291C1b9c64f6156Ef87560911375` |
+| NetVault (±2000 ticks, PERF 20%) | `0x76057C0a2D75c43B5e1Ee1A9B08e685126C593cF` |
 
-Pool: 5bp, tick spacing 10, id `0xfacff2b2db4bec4521fae499c8d5122db43721d588371b74c8fb70e72e74251b`,
-background liquidity 1e21 on ±60000; vault holds 1.05e21 L, registered with the meter.
+Pool: 5bp, tick spacing 10, id `0x178c7ee7946ac68474d70342eeb592aa8b9d09c3e668c059c1356dbf04f64c02`,
+background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each token) is registered with the meter.
 
 ## Tests
 - `LvrMath.t.sol`: increment vs a Python big-int + 80-digit Decimal oracle (`script/ref/lvr_ref.py`) via ffi;

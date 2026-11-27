@@ -14,6 +14,7 @@ import { Route as DepositRouteImport } from './routes/Deposit'
 import { Route as FaucetRouteImport } from './routes/Faucet'
 import { Route as LPRouteImport } from './routes/LP'
 import { Route as MeterRouteImport } from './routes/Meter'
+import { Route as SwapRouteImport } from './routes/Swap'
 import { Route as VaultRouteImport } from './routes/Vault'
 import { Route as WithdrawRouteImport } from './routes/Withdraw'
 
@@ -42,6 +43,11 @@ const MeterRoute = MeterRouteImport.update({
   path: '/Meter',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SwapRoute = SwapRouteImport.update({
+  id: '/Swap',
+  path: '/Swap',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VaultRoute = VaultRouteImport.update({
   id: '/Vault',
   path: '/Vault',
@@ -59,6 +65,7 @@ export interface FileRoutesByFullPath {
   '/Faucet': typeof FaucetRoute
   '/LP': typeof LPRoute
   '/Meter': typeof MeterRoute
+  '/Swap': typeof SwapRoute
   '/Vault': typeof VaultRoute
   '/Withdraw': typeof WithdrawRoute
 }
@@ -68,6 +75,7 @@ export interface FileRoutesByTo {
   '/Faucet': typeof FaucetRoute
   '/LP': typeof LPRoute
   '/Meter': typeof MeterRoute
+  '/Swap': typeof SwapRoute
   '/Vault': typeof VaultRoute
   '/Withdraw': typeof WithdrawRoute
 }
@@ -78,15 +86,31 @@ export interface FileRoutesById {
   '/Faucet': typeof FaucetRoute
   '/LP': typeof LPRoute
   '/Meter': typeof MeterRoute
+  '/Swap': typeof SwapRoute
   '/Vault': typeof VaultRoute
   '/Withdraw': typeof WithdrawRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/Deposit' | '/Faucet' | '/LP' | '/Meter' | '/Vault' | '/Withdraw'
+    | '/'
+    | '/Deposit'
+    | '/Faucet'
+    | '/LP'
+    | '/Meter'
+    | '/Swap'
+    | '/Vault'
+    | '/Withdraw'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/Deposit' | '/Faucet' | '/LP' | '/Meter' | '/Vault' | '/Withdraw'
+  to:
+    | '/'
+    | '/Deposit'
+    | '/Faucet'
+    | '/LP'
+    | '/Meter'
+    | '/Swap'
+    | '/Vault'
+    | '/Withdraw'
   id:
     | '__root__'
     | '/'
@@ -94,6 +118,7 @@ export interface FileRouteTypes {
     | '/Faucet'
     | '/LP'
     | '/Meter'
+    | '/Swap'
     | '/Vault'
     | '/Withdraw'
   fileRoutesById: FileRoutesById
@@ -104,6 +129,7 @@ export interface RootRouteChildren {
   FaucetRoute: typeof FaucetRoute
   LPRoute: typeof LPRoute
   MeterRoute: typeof MeterRoute
+  SwapRoute: typeof SwapRoute
   VaultRoute: typeof VaultRoute
   WithdrawRoute: typeof WithdrawRoute
 }
@@ -145,6 +171,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MeterRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/Swap': {
+      id: '/Swap'
+      path: '/Swap'
+      fullPath: '/Swap'
+      preLoaderRoute: typeof SwapRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/Vault': {
       id: '/Vault'
       path: '/Vault'
@@ -168,6 +201,7 @@ const rootRouteChildren: RootRouteChildren = {
   FaucetRoute: FaucetRoute,
   LPRoute: LPRoute,
   MeterRoute: MeterRoute,
+  SwapRoute: SwapRoute,
   VaultRoute: VaultRoute,
   WithdrawRoute: WithdrawRoute,
 }

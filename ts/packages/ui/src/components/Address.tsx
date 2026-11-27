@@ -13,7 +13,9 @@ export function Address({
 }) {
   return (
     <span className="flex items-center gap-1 font-mono">
-      <span title={value}>{shortAddr(value)}</span>
+      <span title={value} className="whitespace-nowrap">
+        {shortAddr(value)}
+      </span>
       <CopyButton text={value} />
       {kind !== 'none' && (
         <a

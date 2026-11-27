@@ -6,7 +6,7 @@
 |---|---|---|
 | `@net-hook/sdk` | `packages/sdk` | viem actions for `NetHook` and `NetVault`, ABIs, deployment addresses |
 | `@net-hook/cli` | `packages/cli` | The `net` command, built with incur |
-| `@net-hook/ui` | `packages/ui` | Browser demo of the SDK: meter, vault, LP, faucet, deposit, withdraw |
+| `@net-hook/ui` | `packages/ui` | Browser demo of the SDK: meter, vault, LP, faucet, swap, deposit, withdraw |
 
 ## Requirements
 
@@ -102,6 +102,10 @@ Each action is also a standalone function that takes the client as its first arg
 | `mint` | mock ERC-20 | Transaction hash |
 | `ensureAllowance` | ERC-20 | Approval hash, or `undefined` if the allowance was enough |
 | `depositCalls`, `withdrawCall`, `mintCall`, `approveCall` | `NetVault`, ERC-20 | `{ to, data }` calls to batch, for example in a smart-account userOp. `depositCalls` leaves out an approval when the `allowance0` / `allowance1` you pass already covers it. |
+| `swapCalls` | `PoolSwapTest`, ERC-20 | Exact-input swap calls: an approval of the router, left out when `allowance` covers `amountIn`, then the swap. The swap stops at `sqrtPriceLimitX96` instead of reverting. |
+| `getSlot0`, `quoteExactInput` | `StateView`, `V4Quoter` | Pool price and tick; the amount out of an exact-input swap |
+
+`slippageLimit(sqrtPriceX96, zeroForOne, bps)` turns a tolerance into a `sqrtPriceLimitX96`, clamped to the v4 bounds. `poolKey(deployment)` builds the pool key. `getDeployment` also returns the pool `fee` and `tickSpacing`, and the `swapRouter` (`PoolSwapTest`), `quoter` and `stateView` addresses.
 
 `buildSwapParams({ zeroForOne, amountIn, limitTick? })` builds the exact-input `SwapParams` that `rebalance` sends. Without `limitTick`, the price limit is the v4 minimum or maximum. `getSqrtPriceAtTick` is a port of v4 `TickMath.getSqrtPriceAtTick`.
 
@@ -111,9 +115,9 @@ Each action is also a standalone function that takes the client as its first arg
 
 ## UI
 
-`packages/ui` shows the SDK in the browser. It has a sidebar of screens: Meter, Vault and LP read the deployment, and Faucet, Deposit and Withdraw write to it.
+`packages/ui` shows the SDK in the browser. It has a sidebar of screens: Meter, Vault and LP read the deployment, and Faucet, Swap, Deposit and Withdraw write to it.
 
-Writes come from a demo account, not from a browser wallet. On first load the UI generates a private key and keeps it in `localStorage`. It then delegates that EOA to ZeroDev Kernel v3.3 with EIP-7702. Each action is sent as one userOp, and the ZeroDev paymaster pays the gas. A deposit batches only the approvals it needs, followed by the deposit. The sidebar footer shows the address, a reset button, and a "Get tokens" faucet while both token balances are zero.
+Writes come from a demo account, not from a browser wallet. On first load the UI generates a private key and keeps it in `localStorage`. It then delegates that EOA to ZeroDev Kernel v3.3 with EIP-7702. Each action is sent as one userOp, and the ZeroDev paymaster pays the gas. A deposit batches only the approvals it needs, followed by the deposit. A swap is exact input through `PoolSwapTest`, quoted by the V4Quoter. The slippage setting sets the price limit, and a swap that reaches it fills partially. After each swap the screen compares the pool tick, the meter mean tick and the vault value before and after. The sidebar footer shows the address, a reset button, and a "Get tokens" faucet while both token balances are zero.
 
 > The key sits unencrypted in `localStorage`. It is for testnet demos only.
 
