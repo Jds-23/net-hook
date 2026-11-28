@@ -677,6 +677,16 @@ export const netHookAbi = [
   {
     type: 'function',
     inputs: [
+      { name: '', internalType: 'address', type: 'address' },
+      { name: '', internalType: 'address', type: 'address' },
+    ],
+    name: 'isRegistrar',
+    outputs: [{ name: '', internalType: 'bool', type: 'bool' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [
       { name: 'id', internalType: 'PoolId', type: 'bytes32' },
       { name: 'lo', internalType: 'int24', type: 'int24' },
       { name: 'hi', internalType: 'int24', type: 'int24' },
@@ -773,6 +783,16 @@ export const netHookAbi = [
   {
     type: 'function',
     inputs: [
+      { name: 'operator', internalType: 'address', type: 'address' },
+      { name: 'approved', internalType: 'bool', type: 'bool' },
+    ],
+    name: 'setRegistrar',
+    outputs: [],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [
       { name: '', internalType: 'PoolId', type: 'bytes32' },
       { name: '', internalType: 'int24', type: 'int24' },
     ],
@@ -835,6 +855,26 @@ export const netHookAbi = [
       },
     ],
     name: 'RangeRegistered',
+  },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
+      {
+        name: 'registrant',
+        internalType: 'address',
+        type: 'address',
+        indexed: true,
+      },
+      {
+        name: 'operator',
+        internalType: 'address',
+        type: 'address',
+        indexed: true,
+      },
+      { name: 'approved', internalType: 'bool', type: 'bool', indexed: false },
+    ],
+    name: 'RegistrarSet',
   },
   {
     type: 'event',

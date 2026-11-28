@@ -331,6 +331,7 @@ The benchmark books the same with the full hold seconds. This blocks JIT entries
 
 - `register(lo, hi)` runs only from `afterAddLiquidity`, for positions with liquidity ≥ `MIN_L_REGISTER`, width ≥ `MIN_WIDTH` and at most `MAX_RANGES_PER_CURATOR`.
 - It is refcounted in `regRefs` and sets a bit in `regBitmap`. The last removal deregisters.
+- The range counts against the position owner, or against a registrant named in hookData (`0x01 ++ abi.encode(registrant)`) only if that registrant approved the owner with `setRegistrar(owner, true)`. Without approval the range is not registered, so no one can fill another address's cap (for example a NetVault's) and block its registrations. A registrant that approves a public router lets anyone using that router spend its slots.
 - `_crossRegistered` walks only the bitmap words between `tPrev` and `tNew`, once per window. A griefer who registers every spacing in ±5% costs ≈ 160–185k gas at one window close, about 300 gas per block amortised at 1s. That is the same attack surface v4 already has with dust liquidity.
 
 ## 3. Demo metric on 1s blocks (A, W = 600s, narrow ±5%, 48 paths × 7 d)

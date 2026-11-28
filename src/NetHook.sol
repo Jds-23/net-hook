@@ -44,6 +44,7 @@ contract NetHook is IHooks {
     event WindowClosed(PoolId indexed id, uint32 windowId, int40 meanQ8, uint256 lvrIncrementX128);
     event RangeRegistered(PoolId indexed id, bytes32 indexed positionKey, int24 tickLower, int24 tickUpper);
     event RangeDeregistered(PoolId indexed id, bytes32 indexed positionKey, int24 tickLower, int24 tickUpper);
+    event RegistrarSet(address indexed registrant, address indexed operator, bool approved);
 
     // ------------------------------------------------------------------ parameters (spec §2.1)
     uint32 public constant WINDOW_LOW_FEE = 600; // fee <= 5bp
@@ -56,8 +57,9 @@ contract NetHook is IHooks {
     uint256 public constant H_DUST_DIV = 1_000_000; // H_DUST = deposited value / 1e6 (used by NetVault)
     uint8 public constant MAX_RANGES_PER_CURATOR = 4; // spec §2.1: live registered ranges per registrant
     /// @dev hookData flag: register this position with the meter. `0x01 ++ abi.encode(registrant)` counts
-    ///      the range against `registrant` (a curator) instead of the position owner; trailing bytes (the
-    ///      old phase-2 perfBps word) are ignored.
+    ///      the range against `registrant` (a curator) instead of the position owner, only if `registrant`
+    ///      approved the owner with `setRegistrar`; otherwise the range is not registered. Trailing bytes
+    ///      (the old phase-2 perfBps word) are ignored.
     bytes1 public constant REGISTER = 0x01;
 
     IPoolManager public immutable poolManager;
@@ -111,6 +113,9 @@ contract NetHook is IHooks {
     /// @dev Registrant of a registered position (the curator from hookData, else the position owner).
     mapping(PoolId => mapping(bytes32 => address)) public registrant;
     mapping(PoolId => mapping(address => uint8)) public rangesOf;
+    /// @notice registrant => position owner (e.g. a router) allowed to count ranges against the registrant.
+    ///         Anyone using an approved public router can then spend the registrant's slots.
+    mapping(address => mapping(address => bool)) public isRegistrar;
 
     constructor(IPoolManager _poolManager, uint128 _minRegisterLiquidity) {
         poolManager = _poolManager;
@@ -204,7 +209,12 @@ contract NetHook is IHooks {
             address who = sender;
             if (hookData.length >= 33) {
                 address r = abi.decode(hookData[1:33], (address));
-                if (r != address(0)) who = r;
+                if (r != address(0) && r != sender) {
+                    if (!isRegistrar[r][sender]) {
+                        return (IHooks.afterAddLiquidity.selector, BalanceDeltaLibrary.ZERO_DELTA);
+                    }
+                    who = r;
+                }
             }
             _maybeRegister(
                 key.toId(),
@@ -372,6 +382,12 @@ contract NetHook is IHooks {
     }
 
     // ================================================================== registration (spec §2.7)
+
+    /// @notice Allow (or stop) `operator`, a position owner, to count registered ranges against the caller.
+    function setRegistrar(address operator, bool approved) external {
+        isRegistrar[msg.sender][operator] = approved;
+        emit RegistrarSet(msg.sender, operator, approved);
+    }
 
     /// @dev Register a fresh position that meets the guards; otherwise do nothing (no revert).
     function _maybeRegister(

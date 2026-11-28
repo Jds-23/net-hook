@@ -151,6 +151,22 @@ contract NetVaultTest is Test, Deployers {
         assertGt(vault.liquidity(), 0);
     }
 
+    /// @dev A griefer naming the vault as registrant on its own ranges cannot fill the vault's range cap:
+    ///      the vault never approved them, so those ranges are not registered and the vault's deposit is.
+    function test_vault_registrantCapNotGriefable() public {
+        for (uint256 i; i < hook.MAX_RANGES_PER_CURATOR(); i++) {
+            int24 lo = int24(int256(i)) * 300 - 3000;
+            modifyLiquidityRouter.modifyLiquidity(
+                key,
+                ModifyLiquidityParams({tickLower: lo, tickUpper: lo + 400, liquidityDelta: 1e18, salt: bytes32(i)}),
+                abi.encodePacked(bytes1(0x01), abi.encode(address(vault)))
+            );
+        }
+        assertEq(hook.rangesOf(id, address(vault)), 0);
+        assertGt(_deposit(ALICE, 1e20, 1e20), 0);
+        assertTrue(hook.registered(id, vault.positionKey()));
+    }
+
     function test_vault_roundTrip_sameBlock() public {
         (uint256 b0, uint256 b1) = _bal(ALICE);
         uint256 sh = _deposit(ALICE, 1e20, 1e20);
