@@ -9,7 +9,7 @@ hook's views. Design: `docs/net-v2-spec.md`.
 | Contract | Role |
 |---|---|
 | `NetHook` | Public LVR meter: per-pool and per-tick state, benchmark index Φ_G, range registration. No per-LP state, no fee, no return delta. |
-| `NetVault` | Non-transferable shares, one v4 position (unlock callback), per-share curator indices (`_sync`), curator rebalance with its cost cap, drift guard, `emergencyWithdraw`, fee split and payout, all vault events. |
+| `NetVault` | Non-transferable shares, one v4 position (unlock callback), per-share curator indices (`_sync`), curator rebalance with its guards (cost cap, window cap, cooldown, drift), drift guard, `emergencyWithdraw`, fee split and payout, all vault events. |
 | `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, HWM carry), the exit-fee rule including the emergency worse-of, and the LP views `getLp`, `pendingTotals`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit` and `onWithdraw` are vault-only (#32). |
 
 ## Status
@@ -72,6 +72,12 @@ of each token).
 
 Pool: 5bp, tick spacing 10, id `0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30`,
 background liquidity 1e21 on ±60000; the vault's first deposit is registered with the meter.
+
+The live vault predates the rebalance guards (drift gate, window cap, cooldown) and has none of them. The
+guards change the vault's initcode, so its CREATE2 address moves: from the same EOA, `Deploy7702` now plans
+vault `0xbf457D27bc94b07Ca181B2fa35Cb341c32CeB765` and accountant `0xFa927f510E77E61B5B736DC3E22526E76EE7bC99`
+(not deployed). Its batch B also initializes the pool, which already exists, so a redeploy onto the live
+hook and pool needs a vault-only batch.
 
 First sponsored UI userOps (2026-11-28, `pnpm ui`). These are ERC-4337 v0.7 userOps from the demo EOA
 `0x13e7739f3826f71eb723daea7f6538f7d160aacd`, delegated by 7702 to Kernel v3.3. The ZeroDev paymaster
@@ -140,6 +146,18 @@ Superseded (other ABIs; kept in the SDK's `superseded` list for old events only)
   either aligns the price first or must revert; a withdraw outside the cap must revert and then exits
   through `emergencyWithdraw`, bounded by PERF·φ·max(0, H) with the H it charged (from `ExitFee`).
   `invariant_driftGuard` checks that no guarded action passed outside the cap.
+  Rebalance guards: constructor bounds (window cap = per-call cap and = 1,000 ok; 1,001, below the
+  per-call cap, or a zero window revert `RebalWindowBad`). Drift gate: a rebalance reverts with `Drift`
+  1 wei of √p outside the exact price bound on both sides and passes 1 wei inside and at P̂; after a
+  one-sided move it reverts until the price is aligned. Cooldown: the first rebalance passes, the next
+  reverts `RebalTooSoon(last + 1 h)` one second early and passes at exactly 1 h. Window: ~30 bp
+  rebalances (each under the 50 bp per-call cap) one hour apart fill the 200 bp window, the one that
+  would cross it reverts `RebalWindowCapHit(used, 200)` and moves nothing, it still reverts one second
+  before the window rolls and passes at the roll with a fresh sum. Rounding: with (cost, V) from a cap-0
+  probe, the booked term is ⌈cost·1e4/V⌉ = floor + 1, and a second rebalance reverts at window cap
+  b1 + b2 − 1 and passes at b1 + b2. Existing rebalance tests run unchanged (each does one rebalance).
+  Invariant handler: a rebalance outside the drift cap either aligns first or must revert, and none may
+  pass inside the cooldown; `invariant_rebalGuards` checks that and `windowCostBps ≤ MAX_REBAL_WINDOW_BPS`.
   HWM carry (#22): a top-up after MIN_HOLD crystallises the hurdle into `hwmCarry` and matches the
   reference model, and a top-up inside MIN_HOLD sets no carry. An under-water top-up pays less than
   the new lot alone while the loss lot has not recovered, and once it has, pays no less than the loss
@@ -173,14 +191,15 @@ Vault, whole transaction (includes the PoolManager, hook and accountant frames).
 withdraw 574,585 → 580,524 (+1.0%), rebalance 667,577 → 667,499, emergencyWithdraw (full exit, two fee
 evaluations) 417,145 → 419,267 (+0.5%). Test gas report medians (fuzzed mix, so only roughly comparable):
 deposit 626,739 → 631,520, withdraw 431,655 → 440,782, emergencyWithdraw 479,534 → 484,635, rebalance
-676,160 → 687,094.
+676,160 → 687,094. Rebalance guards, same scenario: rebalance 667,499 → 671,317 (+3,818: drift check, the
+packed guard slot already warm from `_sync`); the deposit and exits do not run the guards.
 
 Sizes (`forge build --sizes`, runtime / initcode; EIP-170 limit 24,576 B, EIP-3860 initcode limit 49,152 B):
-| Contract | Before #32 | After #32 |
-|---|---|---|
-| NetHook | 14,310 / 15,068 | 14,310 / 15,068 |
-| NetVault | 24,374 / 26,563 (202 B headroom) | 16,263 / 32,430 (8,313 B headroom; initcode embeds the accountant's) |
-| NetAccountant | n/a | 13,460 / 13,960 |
+| Contract | Before #32 | After #32 | Rebalance guards |
+|---|---|---|---|
+| NetHook | 14,310 / 15,068 | 14,310 / 15,068 | 14,310 / 15,068 |
+| NetVault | 24,374 / 26,563 (202 B headroom) | 16,263 / 32,430 (8,313 B headroom; initcode embeds the accountant's) | 17,418 / 33,814 (7,158 B runtime, 15,338 B initcode headroom) |
+| NetAccountant | n/a | 13,460 / 13,960 | 13,460 / 13,960 |
 
 Earlier NetVault runtimes: 23,646 B before #24, 23,442 B before #23, 22,981 B before #22. NetHook was
 22,583 B before #17 removed the accounts.
@@ -223,6 +242,17 @@ Earlier NetVault runtimes: 23,646 B before #24, 23,442 B before #23, 22,981 B be
   P̂ before the swap. `MAX_REBAL_COST_BPS` is a constructor immutable (default 50 in the deploy scripts,
   ≤ 1,000: a larger per-rebalance cap would not protect principal). Paid is valued rounded up, received
   and V rounded down, so the check rounds against the curator.
+- Rebalance guards (not in the spec's 2.5 before this change; Charm's Alpha Vault, Gamma and Arrakis gate
+  rebalances the same way). The per-call cap does not bound N rebalances, and once the curator fee is 0
+  the cost is LP principal. `rebalance` now also (a) runs the deposit/withdraw drift check after the sync
+  and before the remove and swap; (b) adds ⌈cost·10⁴/V⌉ (each at its own V, rounded up) to a fixed-window
+  sum and reverts `RebalWindowCapHit(used, cap)` above `MAX_REBAL_WINDOW_BPS`, the window restarting at
+  the first rebalance with `now ≥ windowStart + REBAL_WINDOW`; (c) reverts `RebalTooSoon(nextTs)` within
+  `MIN_REBAL_INTERVAL` of the last one (the first is always allowed). Constructor immutables; defaults in
+  the deploy scripts 1 day, 200 bp, 1 hour; `MAX_REBAL_COST_BPS ≤ MAX_REBAL_WINDOW_BPS ≤ 1,000` and
+  `REBAL_WINDOW > 0` (`RebalWindowBad`). The guard state packs with `secondsInsideSnap` in one slot. A
+  fixed window allows two caps around a boundary. There is no emergency rebalance: a stale P̂ blocks
+  `rebalance` like `deposit` and `withdraw`.
 - Vault shares are non-transferable (a transfer would move H and HWM between accounts).
 - Vault accounts keep fees and LVR apart (`accFeeC`, `accLvrC`, `accFeeF`, `accLvrF`) and crystallise
   them whenever the LP's shares change, since the short-hold rule replaces only the LVR part. The spec has a single `accruedF`.

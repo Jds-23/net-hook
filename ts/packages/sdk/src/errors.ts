@@ -15,6 +15,12 @@ export function vaultErrorMessage(err: unknown): string | undefined {
       return `RebalCapTooHigh: MAX_REBAL_COST_BPS ${args[0]} is above the 1000 bps limit`
     case 'DriftCapTooHigh':
       return 'DriftCapTooHigh: MAX_DRIFT_BPS is above the 1000 bps limit'
+    case 'RebalTooSoon':
+      return `RebalTooSoon: within MIN_REBAL_INTERVAL of the last rebalance; next allowed at ${args[0]} (unix s)`
+    case 'RebalWindowCapHit':
+      return `RebalWindowCapHit: this window's rebalance costs would reach ${args[0]} bps, above MAX_REBAL_WINDOW_BPS ${args[1]}`
+    case 'RebalWindowBad':
+      return 'RebalWindowBad: REBAL_WINDOW must be > 0 and MAX_REBAL_WINDOW_BPS between MAX_REBAL_COST_BPS and 1000'
     case 'NotCurator':
       return 'NotCurator: only the vault curator can rebalance'
     case 'Slippage':

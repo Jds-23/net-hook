@@ -53,7 +53,7 @@ contract Deploy is Script {
         o.hook = NetHook(want);
         _tokensAndRouters(o);
         PoolKey memory key = _pool(o);
-        o.vault = new NetVault(o.pm, o.hook, key, msg.sender, 2000, -2000, 2000, 50, 50);
+        o.vault = new NetVault(o.pm, o.hook, key, msg.sender, 2000, -2000, 2000, 50, 50, 1 days, 200, 1 hours);
         o.t0.approve(address(o.vault), type(uint256).max);
         o.t1.approve(address(o.vault), type(uint256).max);
         o.vault.deposit(1e20, 1e20, 0);
