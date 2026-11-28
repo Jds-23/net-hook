@@ -51,6 +51,9 @@ contract NetVault is ERC20, IUnlockCallback {
     error RebalCostTooHigh(uint256 cost, uint256 value);
     error DriftCapTooHigh();
     error Drift();
+    error RebalWindowBad();
+    error RebalWindowCapHit(uint256 used, uint256 cap);
+    error RebalTooSoon(uint256 nextTs);
 
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
@@ -62,7 +65,7 @@ contract NetVault is ERC20, IUnlockCallback {
     uint8 internal constant REBALANCE = 2;
     uint8 internal constant EMERGENCY = 3;
     bytes internal constant REGISTER = hex"01"; // meter-only registration
-    uint16 internal constant CAP_LIMIT = 1_000; // MAX_REBAL_COST_BPS, MAX_DRIFT_BPS ≤ 10% (see constructor)
+    uint16 internal constant CAP_LIMIT = 1_000; // MAX_REBAL_COST_BPS, MAX_DRIFT_BPS, MAX_REBAL_WINDOW_BPS ≤ 10%
 
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
@@ -70,8 +73,14 @@ contract NetVault is ERC20, IUnlockCallback {
     uint16 public immutable perfBps;
     /// @notice Max rebalance swap cost at P̂, in bps of the vault's value at P̂ before the swap (#23).
     uint16 public immutable MAX_REBAL_COST_BPS;
-    /// @notice Max |p/P̂ − 1| (live pool price vs P̂), in bps, for `deposit` and `withdraw` (#24).
+    /// @notice Max |p/P̂ − 1| (live pool price vs P̂), in bps, for `deposit`, `withdraw` and `rebalance` (#24).
     uint16 public immutable MAX_DRIFT_BPS;
+    /// @notice Length of the fixed window over which rebalance costs add up, in seconds.
+    uint32 public immutable REBAL_WINDOW;
+    /// @notice Max Σ ⌈cost·1e4 / V⌉ of the rebalances in one window, in bps (each term at its own V).
+    uint16 public immutable MAX_REBAL_WINDOW_BPS;
+    /// @notice Min seconds between two rebalances.
+    uint32 public immutable MIN_REBAL_INTERVAL;
     PoolId public immutable id;
     Currency internal immutable c0;
     Currency internal immutable c1;
@@ -86,6 +95,10 @@ contract NetVault is ERC20, IUnlockCallback {
     Idx public idx;
     uint256 public lvrInsideSnapX128; // hook lvrGrowthInside of the current range at the last sync
     uint64 public secondsInsideSnap;
+    // Rebalance guards; same slot as `secondsInsideSnap`.
+    uint64 public lastRebalTs;
+    uint64 public windowStart;
+    uint64 public windowCostBps; // Σ bps booked in the window starting at `windowStart`
 
     /// @notice Per-LP accounts and exit fee (CREATE from this vault at nonce 1).
     NetAccountant public immutable accountant;
@@ -99,7 +112,10 @@ contract NetVault is ERC20, IUnlockCallback {
         int24 _tickLower,
         int24 _tickUpper,
         uint16 _maxRebalCostBps,
-        uint16 _maxDriftBps
+        uint16 _maxDriftBps,
+        uint32 _rebalWindow,
+        uint16 _maxRebalWindowBps,
+        uint32 _minRebalInterval
     ) ERC20("Net vault share", "NETV", 18) {
         if (key_.currency0.isAddressZero()) revert NativeUnsupported();
         if (_perfBps > _hook.MAX_PERF_BPS()) revert NetHook.PerfTooHigh(_perfBps);
@@ -108,12 +124,20 @@ contract NetVault is ERC20, IUnlockCallback {
         // Shares are priced at P̂ while liquidity moves at the live price; past 10% the guard would let a
         // depositor take a material cut of the other LPs' value. `_checkDrift` also relies on cap < 300%.
         if (_maxDriftBps > CAP_LIMIT) revert DriftCapTooHigh();
+        // The window cap is at least one rebalance's cap (a single legal rebalance always fits) and at most
+        // CAP_LIMIT; a zero window would reset on every rebalance and cap nothing.
+        if (_rebalWindow == 0 || _maxRebalWindowBps > CAP_LIMIT || _maxRebalWindowBps < _maxRebalCostBps) {
+            revert RebalWindowBad();
+        }
         poolManager = _poolManager;
         hook = _hook;
         curator = _curator;
         perfBps = _perfBps;
         MAX_REBAL_COST_BPS = _maxRebalCostBps;
         MAX_DRIFT_BPS = _maxDriftBps;
+        REBAL_WINDOW = _rebalWindow;
+        MAX_REBAL_WINDOW_BPS = _maxRebalWindowBps;
+        MIN_REBAL_INTERVAL = _minRebalInterval;
         id = key_.toId();
         c0 = key_.currency0;
         c1 = key_.currency1;
@@ -166,9 +190,12 @@ contract NetVault is ERC20, IUnlockCallback {
     /// @notice Curator: move the vault to [lo, hi), optionally swapping idle tokens through the pool on the
     ///         way. The swap's cost at P̂ (value paid − value received, if positive) is charged to the
     ///         curator side of every LP (spec §2.5); ℓ_f is not resized. Reverts if that cost is above
-    ///         MAX_REBAL_COST_BPS of the vault's value at P̂ before the swap.
+    ///         MAX_REBAL_COST_BPS of the vault's value at P̂ before the swap, if the window's summed cost
+    ///         would pass MAX_REBAL_WINDOW_BPS, within MIN_REBAL_INTERVAL of the last rebalance, or on drift.
     function rebalance(int24 lo, int24 hi, SwapParams calldata swap) external returns (uint256 cost) {
         if (msg.sender != curator) revert NotCurator();
+        uint256 next = uint256(lastRebalTs) + MIN_REBAL_INTERVAL;
+        if (lastRebalTs != 0 && block.timestamp < next) revert RebalTooSoon(next);
         cost = abi.decode(poolManager.unlock(abi.encode(REBALANCE, abi.encode(lo, hi, swap))), (uint256));
     }
 
@@ -325,7 +352,9 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     function _rebalance(int24 lo, int24 hi, SwapParams memory sp) internal returns (uint256 cost) {
-        uint256 v = _vaultValue(_sHat()); // before the swap, fees just collected by `_sync` included
+        uint160 h = _sHat();
+        _checkDrift(h); // no range placed (or swap valued) at a P̂ the live price has left
+        uint256 v = _vaultValue(h); // before the swap, fees just collected by `_sync` included
         uint128 l = liquidity();
         if (l > 0) {
             (BalanceDelta d,) = _modify(-int256(uint256(l)));
@@ -334,6 +363,7 @@ contract NetVault is ERC20, IUnlockCallback {
         if (sp.amountSpecified != 0) cost = _swap(sp);
         // Cost is rounded up (paid up, received down) and v down, so the check rounds against the curator.
         if (cost * 10_000 > v * MAX_REBAL_COST_BPS) revert RebalCostTooHigh(cost, v);
+        _meterCost(cost, v);
         tickLower = lo;
         tickUpper = hi;
         if (idle0 > 0 || idle1 > 0) _addLiquidity(address(this), idle0, idle1);
@@ -343,6 +373,21 @@ contract NetVault is ERC20, IUnlockCallback {
             }
         }
         emit Rebalanced(lo, hi, cost);
+    }
+
+    /// @dev Add ⌈cost·1e4 / v⌉ (rounded up, against the curator) to the window's sum, opening a new window
+    ///      once REBAL_WINDOW has passed since `windowStart`; revert above MAX_REBAL_WINDOW_BPS. Stamps the
+    ///      rebalance time for the cooldown. v > 0 whenever cost > 0 (the per-call check reverts otherwise).
+    function _meterCost(uint256 cost, uint256 v) internal {
+        uint256 used = windowCostBps;
+        if (block.timestamp >= uint256(windowStart) + REBAL_WINDOW) {
+            used = 0;
+            windowStart = uint64(block.timestamp);
+        }
+        if (cost > 0) used += FullMath.mulDivRoundingUp(cost, 10_000, v);
+        if (used > MAX_REBAL_WINDOW_BPS) revert RebalWindowCapHit(used, MAX_REBAL_WINDOW_BPS);
+        windowCostBps = uint64(used);
+        lastRebalTs = uint64(block.timestamp);
     }
 
     /// @dev Swap idle tokens through the pool; return the cost at P̂ (0 if the swap gained at P̂).

@@ -73,6 +73,46 @@ export async function getVault(client: Client, { vault }: VaultParams) {
   }
 }
 
+/**
+ * Rebalance guards: cooldown, window cost cap and their state. Not part of `getVault`, since vaults
+ * deployed before the guards do not have these getters.
+ */
+export async function getRebalGuards(client: Client, { vault }: VaultParams) {
+  const read = <const fn extends RebalGuardGetter>(functionName: fn) =>
+    readContract(client, { address: vault, abi: netVaultAbi, functionName })
+  const [minRebalInterval, rebalWindow, maxRebalWindowBps, lastRebalTs, windowStart, windowCostBps] =
+    await Promise.all([
+      read('MIN_REBAL_INTERVAL'),
+      read('REBAL_WINDOW'),
+      read('MAX_REBAL_WINDOW_BPS'),
+      read('lastRebalTs'),
+      read('windowStart'),
+      read('windowCostBps'),
+    ])
+  return {
+    /** Min seconds between two rebalances (`RebalTooSoon` inside it). */
+    minRebalInterval,
+    /** Length of the fixed cost window, in seconds. */
+    rebalWindow,
+    /** Cap on Σ ⌈cost·1e4 / V⌉ over the window's rebalances (`RebalWindowCapHit` above it). */
+    maxRebalWindowBps,
+    /** Timestamp of the last rebalance (0: none yet). */
+    lastRebalTs,
+    /** Start of the current cost window. */
+    windowStart,
+    /** Bps booked in the window starting at `windowStart`. */
+    windowCostBps,
+  }
+}
+
+type RebalGuardGetter =
+  | 'MIN_REBAL_INTERVAL'
+  | 'REBAL_WINDOW'
+  | 'MAX_REBAL_WINDOW_BPS'
+  | 'lastRebalTs'
+  | 'windowStart'
+  | 'windowCostBps'
+
 type VaultGetter =
   | 'hook'
   | 'curator'

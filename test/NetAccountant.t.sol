@@ -49,7 +49,7 @@ contract NetAccountantTest is Test, Deployers {
         modifyLiquidityRouter.modifyLiquidity(
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
-        vault = new NetVault(manager, hook, key, CURATOR, 2000, -2000, 2000, 50, 50);
+        vault = new NetVault(manager, hook, key, CURATOR, 2000, -2000, 2000, 50, 50, 1 days, 200, 1 hours);
         _fund(ALICE);
         _fund(BOB);
     }

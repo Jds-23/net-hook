@@ -36,6 +36,9 @@ contract NetVaultTest is Test, Deployers {
     int24 constant VHI = 2000;
     uint16 constant REBAL_BPS = 50; // MAX_REBAL_COST_BPS default
     uint16 constant DRIFT_BPS = 50; // MAX_DRIFT_BPS default
+    uint32 constant WINDOW = 1 days; // REBAL_WINDOW default
+    uint16 constant WINDOW_BPS = 200; // MAX_REBAL_WINDOW_BPS default
+    uint32 constant INTERVAL = 1 hours; // MIN_REBAL_INTERVAL default
     address constant CURATOR = address(0xC0FFEE);
     address constant ALICE = address(0xA11CE);
     address constant BOB = address(0xB0B);
@@ -58,12 +61,18 @@ contract NetVaultTest is Test, Deployers {
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
 
-        vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, DRIFT_BPS);
+        vault = _newVault(2000, VLO, VHI, REBAL_BPS, DRIFT_BPS);
         _fund(ALICE);
         _fund(BOB);
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /// @dev A vault on `key` with the default rebalance window, window cap and cooldown.
+    function _newVault(uint16 perf, int24 lo, int24 hi, uint16 rebalBps, uint16 driftBps) internal returns (NetVault) {
+        return
+            new NetVault(manager, hook, key, CURATOR, perf, lo, hi, rebalBps, driftBps, WINDOW, WINDOW_BPS, INTERVAL);
+    }
 
     function _fund(address who) internal {
         MockERC20(Currency.unwrap(currency0)).transfer(who, 1e24);
@@ -311,7 +320,7 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_exit_neverInRange_paysZero() public {
-        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000, REBAL_BPS, DRIFT_BPS);
+        NetVault v2 = _newVault(3000, 20000, 22000, REBAL_BPS, DRIFT_BPS);
         vm.startPrank(ALICE);
         MockERC20(Currency.unwrap(currency0)).approve(address(v2), type(uint256).max);
         MockERC20(Currency.unwrap(currency1)).approve(address(v2), type(uint256).max);
@@ -528,8 +537,14 @@ contract NetVaultTest is Test, Deployers {
     /// @dev Swap the vault's runtime for one built with cap `bps` (the cap is an immutable; storage stays).
     ///      The new runtime's `accountant` immutable is pointed back at the vault's own accountant (#32).
     function _setCap(uint16 bps) internal {
+        _setCaps(bps, WINDOW_BPS);
+    }
+
+    /// @dev `_setCap` with the window cap `windowBps` too.
+    function _setCaps(uint16 bps, uint16 windowBps) internal {
         address acc = address(vault.accountant());
-        NetVault tmp = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps, DRIFT_BPS);
+        NetVault tmp =
+            new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps, DRIFT_BPS, WINDOW, windowBps, INTERVAL);
         bytes memory code = address(tmp).code;
         bytes20 from = bytes20(address(tmp.accountant()));
         uint256 hits;
@@ -547,6 +562,7 @@ contract NetVaultTest is Test, Deployers {
         assertGt(hits, 0, "accountant immutable patched");
         vm.etch(address(vault), code);
         assertEq(vault.MAX_REBAL_COST_BPS(), bps);
+        assertEq(vault.MAX_REBAL_WINDOW_BPS(), windowBps);
         assertEq(address(vault.accountant()), acc);
     }
 
@@ -567,10 +583,10 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_ctor_rebalCap_bounded() public {
-        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000, DRIFT_BPS);
+        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000, DRIFT_BPS, WINDOW, 1000, INTERVAL);
         assertEq(v.MAX_REBAL_COST_BPS(), 1000);
         vm.expectRevert(abi.encodeWithSelector(NetVault.RebalCapTooHigh.selector, uint16(1001)));
-        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1001, DRIFT_BPS);
+        _newVault(2000, VLO, VHI, 1001, DRIFT_BPS);
         assertEq(vault.MAX_REBAL_COST_BPS(), 50, "default");
     }
 
@@ -641,6 +657,207 @@ contract NetVaultTest is Test, Deployers {
         assertEq(vault.positionKey(), pk, "range unchanged");
         assertEq(vault.liquidity(), l);
         assertEq(vault.accountant().pendingTotals(ALICE).costC, 0, "nothing booked");
+    }
+
+    // ---------------------------------------------------------------- rebalance guards: drift, cooldown, window
+
+    /// @dev Rebalance to [-1000, 1400) selling `amt` of token0 (`zfo`) or token1; return the revert data.
+    function _rebalTry(bool zfo, int256 amt) internal returns (bool ok, uint256 cost, bytes memory err) {
+        SwapParams memory sp = SwapParams({
+            zeroForOne: zfo,
+            amountSpecified: amt,
+            sqrtPriceLimitX96: zfo ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+        });
+        vm.prank(CURATOR);
+        try vault.rebalance(-1000, 1400, sp) returns (uint256 c) {
+            return (true, c, "");
+        } catch (bytes memory e) {
+            return (false, 0, e);
+        }
+    }
+
+    /// @dev The exact (cost, value) a rebalance would book, from a cap-0 probe (reverted, nothing moves);
+    ///      leaves the per-call cap at its default and the window cap at `windowBps`.
+    function _probeCost(bool zfo, int256 amt, uint16 windowBps) internal returns (uint256 c, uint256 v) {
+        _setCaps(0, windowBps);
+        (bool ok,, bytes memory e) = _rebalTry(zfo, amt);
+        assertFalse(ok, "probe reverts");
+        assertEq(bytes4(e), NetVault.RebalCostTooHigh.selector, "probe error");
+        assembly {
+            c := mload(add(e, 36))
+            v := mload(add(e, 68))
+        }
+        _setCaps(REBAL_BPS, windowBps);
+    }
+
+    /// @dev Past the cooldown, with the meter touched and the live price back at P̂.
+    function _nextRebal() internal {
+        _step(INTERVAL, 0);
+        _step(1, 0);
+        _align();
+    }
+
+    function _bps(uint256 c, uint256 v) internal pure returns (uint256) {
+        return (c * 10_000 + v - 1) / v;
+    }
+
+    function test_ctor_rebalWindow_bounded() public {
+        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 50, DRIFT_BPS, 1, 50, 0);
+        assertEq(v.MAX_REBAL_WINDOW_BPS(), 50, "window cap = per-call cap");
+        assertEq(v.REBAL_WINDOW(), 1);
+        assertEq(v.MIN_REBAL_INTERVAL(), 0, "no cooldown");
+        v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 50, DRIFT_BPS, WINDOW, 1000, INTERVAL);
+        assertEq(v.MAX_REBAL_WINDOW_BPS(), 1000, "at CAP_LIMIT");
+        vm.expectRevert(NetVault.RebalWindowBad.selector);
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 50, DRIFT_BPS, WINDOW, 1001, INTERVAL);
+        vm.expectRevert(NetVault.RebalWindowBad.selector);
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 50, DRIFT_BPS, WINDOW, 49, INTERVAL);
+        vm.expectRevert(NetVault.RebalWindowBad.selector);
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 50, DRIFT_BPS, 0, WINDOW_BPS, INTERVAL);
+        assertEq(vault.REBAL_WINDOW(), 1 days, "default window");
+        assertEq(vault.MAX_REBAL_WINDOW_BPS(), 200, "default window cap");
+        assertEq(vault.MIN_REBAL_INTERVAL(), 1 hours, "default cooldown");
+    }
+
+    /// @dev Drift gate: the rebalance reverts with `Drift` just outside MAX_DRIFT_BPS of P̂ on either side, and
+    ///      passes just inside and at P̂ (same block, so P̂ stays put).
+    function test_rebalance_drift_boundary() public {
+        _deposit(ALICE, 1e20, 1e20);
+        (uint160 up, uint160 dn) = _driftBounds(DRIFT_BPS);
+        uint160[5] memory at = [up + 1, dn - 1, up - 1, dn + 1, _sHat()];
+        for (uint256 i; i < 5; i++) {
+            uint256 snap = vm.snapshotState();
+            _moveTo(at[i]);
+            bytes32 pk = vault.positionKey();
+            (bool ok,, bytes memory e) = _rebalTry(true, 0);
+            if (i < 2) {
+                assertFalse(ok, "outside the cap");
+                assertEq(bytes4(e), NetVault.Drift.selector);
+                assertEq(vault.positionKey(), pk, "range unchanged");
+            } else {
+                assertTrue(ok, "inside the cap");
+                assertEq(vault.tickLower(), -1000);
+            }
+            vm.revertToState(snap);
+        }
+    }
+
+    /// @dev A one-sided move blocks the rebalance until the live price is back at P̂ (`_align`).
+    function test_rebalance_drift_afterMove_thenAlign() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _step(60, 0);
+        swap(key, true, -5e19, ""); // ≈ 10% in p, P̂ unchanged in this block
+        (bool ok,, bytes memory e) = _rebalTry(true, -1e19);
+        assertFalse(ok);
+        assertEq(bytes4(e), NetVault.Drift.selector);
+        _align();
+        (ok,,) = _rebalTry(true, -1e19);
+        assertTrue(ok, "passes at P-hat");
+    }
+
+    /// @dev Cooldown: the first rebalance is always allowed; the next reverts `RebalTooSoon(last + interval)`
+    ///      one second early and passes at exactly the interval.
+    function test_rebalance_cooldown() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _step(60, 0);
+        assertEq(vault.lastRebalTs(), 0);
+        (bool ok,,) = _rebalTry(true, 0);
+        assertTrue(ok, "first rebalance");
+        uint256 t0 = block.timestamp;
+        assertEq(vault.lastRebalTs(), t0);
+        vm.warp(t0 + INTERVAL - 1);
+        bytes memory e;
+        (ok,, e) = _rebalTry(true, 0);
+        assertFalse(ok, "too soon");
+        assertEq(e, abi.encodeWithSelector(NetVault.RebalTooSoon.selector, t0 + INTERVAL));
+        vm.warp(t0 + INTERVAL);
+        (ok,,) = _rebalTry(true, 0);
+        assertTrue(ok, "at exactly the interval");
+        assertEq(vault.lastRebalTs(), t0 + INTERVAL);
+    }
+
+    /// @dev Default caps: rebalances of ~30 bp each (under the 50 bp per-call cap), one per hour, add up past
+    ///      the 200 bp window cap, and the one that would cross it reverts `RebalWindowCapHit` with nothing
+    ///      moved. Once the window has rolled (1 day after its first rebalance) the same swap passes and opens
+    ///      a new window holding only its own cost.
+    function test_rebalance_windowCap_sumOfUnderCapRebalances() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _deposit(BOB, 5e19, 5e19);
+        _step(3600, 0);
+        uint256 used;
+        uint256 n;
+        bool zfo = true;
+        for (;; n++) {
+            _nextRebal();
+            (uint256 c, uint256 v) = _probeCost(zfo, -3e19, WINDOW_BPS);
+            uint256 b = _bps(c, v);
+            assertLe(b, REBAL_BPS, "each under the per-call cap");
+            bytes32 pk = vault.positionKey();
+            (bool ok,, bytes memory e) = _rebalTry(zfo, -3e19);
+            if (!ok) {
+                assertEq(e, abi.encodeWithSelector(NetVault.RebalWindowCapHit.selector, used + b, WINDOW_BPS));
+                assertGt(used + b, WINDOW_BPS);
+                assertEq(vault.positionKey(), pk, "range unchanged");
+                assertEq(vault.windowCostBps(), used, "nothing booked");
+                break;
+            }
+            used += b;
+            assertEq(vault.windowCostBps(), used, "sum of per-rebalance bps");
+            zfo = !zfo;
+        }
+        assertGt(n, 1, "several rebalances fit");
+        uint256 end = vault.windowStart() + WINDOW;
+        assertLt(block.timestamp, end, "all in one window");
+
+        vm.warp(end - 1);
+        _step(0, 0);
+        _align();
+        (bool ok2,, bytes memory e2) = _rebalTry(zfo, -3e19);
+        assertFalse(ok2, "one second before the window rolls");
+        assertEq(bytes4(e2), NetVault.RebalWindowCapHit.selector);
+
+        _step(1, 0);
+        _align();
+        assertEq(block.timestamp, end);
+        (uint256 c3, uint256 v3) = _probeCost(zfo, -3e19, WINDOW_BPS);
+        (bool ok3,,) = _rebalTry(zfo, -3e19);
+        assertTrue(ok3, "passes once the window rolls");
+        assertEq(vault.windowStart(), block.timestamp, "new window");
+        assertEq(vault.windowCostBps(), _bps(c3, v3), "only this rebalance");
+    }
+
+    /// @dev Window boundary and rounding: each term is ⌈cost·1e4 / V⌉ at that rebalance's own V (up, against
+    ///      the curator). With b1 booked, a second rebalance of b2 reverts at window cap b1 + b2 − 1 and
+    ///      passes at b1 + b2.
+    function test_rebalance_windowCap_boundary_roundsUp() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _deposit(BOB, 5e19, 5e19);
+        _step(3600, 0);
+        _noise(5, 60);
+        _nextRebal();
+        (uint256 c1, uint256 v1) = _probeCost(true, -2e19, WINDOW_BPS);
+        assertGt(c1, 0);
+        assertGt((c1 * 10_000) % v1, 0, "not a whole bp");
+        uint256 b1 = _bps(c1, v1);
+        (bool ok, uint256 cost,) = _rebalTry(true, -2e19);
+        assertTrue(ok);
+        assertEq(cost, c1, "same swap as the probe");
+        assertEq(vault.windowCostBps(), b1, "rounded up");
+        assertEq(b1, c1 * 10_000 / v1 + 1, "floor + 1");
+
+        _nextRebal();
+        (uint256 c2, uint256 v2) = _probeCost(false, -2e19, WINDOW_BPS);
+        uint256 b2 = _bps(c2, v2);
+        assertGt(b2, 0);
+        _setCaps(uint16(b2), uint16(b1 + b2 - 1)); // per-call cap at b2: the window cap is the one that binds
+        bytes memory e;
+        (ok,, e) = _rebalTry(false, -2e19);
+        assertFalse(ok, "one bp short");
+        assertEq(e, abi.encodeWithSelector(NetVault.RebalWindowCapHit.selector, b1 + b2, b1 + b2 - 1));
+        _setCaps(uint16(b2), uint16(b1 + b2));
+        (ok,,) = _rebalTry(false, -2e19);
+        assertTrue(ok, "at the cap");
+        assertEq(vault.windowCostBps(), b1 + b2);
     }
 
     // ---------------------------------------------------------------- #22: HWM carry (top-up, partial exit)
@@ -843,10 +1060,10 @@ contract NetVaultTest is Test, Deployers {
     // ---------------------------------------------------------------- #24: drift guard (live price vs P̂)
 
     function test_ctor_driftCap_bounded() public {
-        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1000);
+        NetVault v = _newVault(2000, VLO, VHI, REBAL_BPS, 1000);
         assertEq(v.MAX_DRIFT_BPS(), 1000);
         vm.expectRevert(NetVault.DriftCapTooHigh.selector);
-        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1001);
+        _newVault(2000, VLO, VHI, REBAL_BPS, 1001);
         assertEq(vault.MAX_DRIFT_BPS(), 50, "default");
     }
 

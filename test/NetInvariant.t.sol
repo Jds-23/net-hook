@@ -59,6 +59,8 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     uint256 public carriesSet; // top-ups that crystallised a hurdle (coverage)
     uint256 public driftBypass; // a guarded deposit / withdraw passed outside MAX_DRIFT_BPS; must stay 0
     uint256 public emergencyExits; // exits through emergencyWithdraw (coverage)
+    uint256 public rebalBypass; // a rebalance passed outside MAX_DRIFT_BPS or inside the cooldown; must stay 0
+    uint256 public rebalances; // successful rebalances (coverage)
 
     function setUp() public {
         deployFreshManagerAndRouters();
@@ -75,7 +77,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         modifyLiquidityRouter.modifyLiquidity(
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
-        vault = new NetVault(manager, hook, key, CURATOR, PERF, -2000, 2000, 50, 50);
+        vault = new NetVault(manager, hook, key, CURATOR, PERF, -2000, 2000, 50, 50, 1 days, 200, 1 hours);
         for (uint256 i; i < 2; i++) {
             MockERC20(Currency.unwrap(currency0)).transfer(lps[i], 1e26);
             MockERC20(Currency.unwrap(currency1)).transfer(lps[i], 1e26);
@@ -306,12 +308,19 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         revert("no ExitFee");
     }
 
+    /// @dev Outside the drift cap, even amounts bring the live price back to P̂ first; a rebalance that passes
+    ///      outside the cap or inside the cooldown is counted as a bypass.
     function h_rebalance(int256 center, uint256 width, uint256 amt, bool zfo) external {
         calls++;
         if (vault.totalSupply() == 0) return;
         int24 c = int24(bound(center, -3000, 3000) / 10 * 10);
         int24 w = int24(int256(bound(width, 30, 300))) * 10;
         int256 a = -int256(bound(amt, 0, 1e18));
+        _poke(); // as in h_deposit: read P̂ after the poke that can close a window
+        if (!_withinDrift() && amt % 2 == 0) _toPHat();
+        bool drifted = !_withinDrift();
+        uint256 last = vault.lastRebalTs();
+        bool tooSoon = last != 0 && block.timestamp < last + vault.MIN_REBAL_INTERVAL();
         vm.prank(CURATOR);
         try vault.rebalance(
             c - w,
@@ -321,7 +330,10 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
                 amountSpecified: a,
                 sqrtPriceLimitX96: zfo ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
             })
-        ) {} catch {}
+        ) {
+            if (drifted || tooSoon) rebalBypass++;
+            rebalances++;
+        } catch {}
     }
 
     /// @dev Coverage, visible with -vv.
@@ -329,6 +341,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         emit log_named_uint("exits", exits);
         emit log_named_uint("top-ups with carry", carriesSet);
         emit log_named_uint("emergency exits", emergencyExits);
+        emit log_named_uint("rebalances", rebalances);
         emit log_named_uint("fees taken (token1)", feeTaken);
         emit log_named_uint("fee bound (token1)", feeBound);
     }
@@ -373,6 +386,26 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         assertLe(feeTaken, feeBound);
     }
 
+    /// @dev The rebalance handler reaches its paths: a drifted odd-amount call is refused, an even one aligns
+    ///      and passes, the next is refused by the cooldown, and one an interval later passes.
+    function test_handlers_rebalancePaths() public {
+        this.h_deposit(0, 1e20);
+        this.h_warp(60);
+        this.h_swap(5e19, true, false); // one-sided: ≈ 10% in p
+        this.h_rebalance(0, 100, 1e18 + 1, true); // odd: no align, Drift
+        assertEq(rebalances, 0, "refused outside the cap");
+        this.h_rebalance(0, 100, 1e18, true); // even: align, then rebalance
+        assertEq(rebalances, 1, "rebalanced after aligning");
+        this.h_rebalance(0, 100, 2e18, false);
+        assertEq(rebalances, 1, "cooldown");
+        this.h_warp(vault.MIN_REBAL_INTERVAL());
+        this.h_rebalance(0, 100, 2e18, false);
+        assertEq(rebalances, 2, "after the interval");
+        assertEq(rebalBypass, 0);
+        assertGt(vault.windowCostBps(), 0);
+        assertLe(vault.windowCostBps(), vault.MAX_REBAL_WINDOW_BPS());
+    }
+
     // ---------------------------------------------------------------- invariants
 
     function invariant_feeBoundedByPerfTimesH() public view {
@@ -393,6 +426,13 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     /// @dev #24: deposit and withdraw never pass with the live price outside MAX_DRIFT_BPS of P̂.
     function invariant_driftGuard() public view {
         assertEq(driftBypass, 0, "guarded vault action outside the drift cap");
+    }
+
+    /// @dev Rebalance guards: no rebalance outside the drift cap or the cooldown, and the window's summed
+    ///      cost never passes its cap.
+    function invariant_rebalGuards() public view {
+        assertEq(rebalBypass, 0, "rebalance outside the drift cap or the cooldown");
+        assertLe(vault.windowCostBps(), vault.MAX_REBAL_WINDOW_BPS(), "window cost <= cap");
     }
 
     function invariant_meterNeverRevertsASwap() public view {
