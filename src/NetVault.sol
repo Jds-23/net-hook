@@ -100,7 +100,7 @@ contract NetVault is ERC20, IUnlockCallback {
         uint256 accCostC;
         uint256 accFeeF;
         uint256 accLvrF;
-        uint256 hwmCarry;
+        uint256 hwmCarry; // benchmark hurdle crystallised at top-ups, subtracted from excess (`_merge`)
         uint256 x0Dep;
         uint256 y0Dep;
     }
@@ -441,17 +441,46 @@ contract NetVault is ERC20, IUnlockCallback {
         _book(lp, x0, y0, s, shares);
     }
 
-    /// @dev Deposit side of the account: checkpoint at the old shares, add principal, grow ℓ_f by V/(2√P̂).
+    /// @dev Deposit side of the account: open it, or merge a top-up into it (`_merge`); then add principal
+    ///      and grow ℓ_f by V/(2√P̂). No fee is charged at deposit.
     function _book(address lp, uint256 x0, uint256 y0, uint160 s, uint256 shares) internal {
         Lp memory p = lps[lp];
-        if (p.entryTs == 0) p.entryTs = uint32(block.timestamp);
-        _checkpoint(p, idx, _bench(), balanceOf[lp] - shares); // at the old shares
+        if (p.entryTs == 0) {
+            p.entryTs = uint32(block.timestamp);
+            _checkpoint(p, idx, _bench(), 0); // snapshots only
+        } else {
+            _merge(p, balanceOf[lp] - shares);
+        }
         p.x0Dep += x0;
         p.y0Dep += y0;
         uint128 dl = NetMath.fullRangeLiquidity(NetMath.value0(x0, s, true) + y0, s);
         p.lF += dl;
         lps[lp] = p;
         emit Deposited(lp, x0, y0, shares, p.lF);
+    }
+
+    /// @dev Top-up merge (#22, spec §2.5 "Top-up"), on the account at its old shares `shOld`, before the new
+    ///      lot's principal and ℓ_f are added. Keeps E' = excess − hwmCarry additive across the merge:
+    ///          E'(exit) = E'(merge) + excess of the merged account after the merge
+    ///      so a top-up neither forgives nor deepens an existing deficit (a loss must be earned back by the
+    ///      merged account before any fee) and the new lot's P&L never nets against the old lot's hurdle.
+    ///      - Curator side (fees, LVR, L·s, cost) is linear in shares: crystallising at the old shares and
+    ///        moving the snapshots to the current indices IS the share-weighted average of the entry
+    ///        snapshots, snap = Σ sᵢ·snapᵢ / Σ sᵢ, without the blend's rounding. Kept cumulative.
+    ///      - Benchmark side enters E' through the hurdle max(net_f, 0), which is not linear. Crystallise it:
+    ///            hwmCarry += max(accFeeF − accLvrF, 0);   accFeeF = accLvrF = 0
+    ///        Exact (no new rounding): accFeeF and accLvrF are both rounded up when booked.
+    ///      - Inside the minimum hold the short-hold rule books the benchmark's expected LVR over the whole
+    ///        hold, so the benchmark stays one segment there (plain cumulative add).
+    ///      - entryTs (first deposit), principal and ℓ_f add up as before; the carry is absolute: the new lot
+    ///        brings none and the old carry is not diluted by the new shares.
+    function _merge(Lp memory p, uint256 shOld) internal view {
+        _checkpoint(p, idx, _bench(), shOld);
+        NetHook.Meter memory m = hook.getMeter(id);
+        if (m.lastTs - uint256(p.entryTs) < hook.minHold(m.window)) return;
+        if (p.accFeeF > p.accLvrF) p.hwmCarry += p.accFeeF - p.accLvrF;
+        p.accFeeF = 0;
+        p.accLvrF = 0;
     }
 
     /// @dev Add the most liquidity the amounts allow at the live price, paid by `from`; return the principal.
@@ -565,7 +594,13 @@ contract NetVault is ERC20, IUnlockCallback {
         idle1 -= out1;
     }
 
-    /// @dev Keep fraction `keep`/`all` of every crystallised amount (LP-favouring rounding, as the hook).
+    /// @dev Partial exit (#22, spec §2.5 "HWM carry across partial withdrawals"): keep fraction `keep`/`all`
+    ///      of every crystallised amount. The account is never reset, so the remaining shares keep their
+    ///      high-water-mark state: their part of the deficit (negative E') stays in the scaled accruals and
+    ///          hwmCarry' = ⌈hwmCarry · keep / all⌉
+    ///      and a later exit of the rest pays (within rounding) keep/all of what one exit of the whole
+    ///      account would. Rounding favours the LP: curator fees down; LVR, cost, benchmark, principal and
+    ///      the carry up.
     function _scale(Lp memory p, uint256 keep, uint256 all) internal pure {
         p.accFeeC = FullMath.mulDiv(p.accFeeC, keep, all);
         p.accLvrC = FullMath.mulDivRoundingUp(p.accLvrC, keep, all);

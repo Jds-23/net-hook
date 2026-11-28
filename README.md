@@ -83,6 +83,13 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
   bounds with two LPs; rebalance books the swap cost exactly, re-registers ranges and keeps ℓ_f;
   roll-gaming: a per-position account on the new range (the reference model on a direct position)
   charges its win, the vault's per-LP account nets the earlier loss and charges 0.
+  HWM carry (#22): a top-up after MIN_HOLD crystallises the hurdle into `hwmCarry` and matches the
+  reference model, and a top-up inside MIN_HOLD sets no carry. An under-water top-up pays less than
+  the new lot alone while the loss lot has not recovered, and once it has, pays no less than the loss
+  lot alone and no more than the two lots separately. After a partial exit the carry is scaled
+  (rounded up) and the rest later pays its share of one full exit. A fuzz over random deposit, top-up
+  and partial-withdraw sequences checks the vault against NetRef (net_c, net_f, carry, excess, fee)
+  at tolerance 1e9. Invariant: only a top-up sets the carry, and an exit never raises it.
 - `NetHook.t.sol` (meter only, #17): no return-delta permission (flags and mined address); the remove
   callback returns a zero delta; a registered position opened with the old curator hookData gets exactly
   what an unregistered twin gets after a win, and no claims are minted; a top-up and a partial remove of a
@@ -106,7 +113,7 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
 
 Vault, whole transaction (test gas report, includes the PoolManager and hook frames): deposit ≈ 634k,
 withdraw ≈ 524k, rebalance with swap ≈ 808k (median; the test mix changed in #17). Runtime sizes
-(`forge build --sizes`): NetHook 14,310 B (22,583 B before #17 removed the accounts), NetVault 22,981 B.
+(`forge build --sizes`): NetHook 14,310 B (22,583 B before #17 removed the accounts), NetVault 23,442 B (22,981 B before #22).
 
 ## Deviations from the spec
 - `afterInitialize` seeds `cum` with the initial tick from the window start. The spec's `cum = 0` would drag
@@ -143,8 +150,14 @@ withdraw ≈ 524k, rebalance with swap ≈ 808k (median; the test mix changed in
   range, capped at the hold. The spec's closed-window seconds alone book 0 for a JIT inside one window.
   A short-hold exit books rate × seconds on the current liquidity, so adding during the hold over-books
   (LP-favouring).
-- `hwmCarry` is scaled on partial exits but never set (vault; #22 sets it): fees crystallise only on
-  exit, and the remaining (1 − φ) keeps its un-reset accruals. Periodic crystallisation would set it.
+- HWM carry (#22): the vault never resets an account, so a deficit (negative E') stays in the
+  cumulative accruals instead of moving into `hwmCarry` as the spec's `hwmCarry = −E'` would. A top-up
+  after MIN_HOLD crystallises the benchmark hurdle, `hwmCarry += max(accFeeF − accLvrF, 0)`, and resets
+  the benchmark accruals. This keeps E' additive across the merge, so the new lot's benchmark never nets
+  against the old lot's hurdle. A partial exit scales the carry, `⌈carry·keep/all⌉`. A top-up inside
+  MIN_HOLD stays one benchmark segment. `entryTs` stays at the first deposit (it is not blended).
+  Weighted-average merging can still hide a loss lot against a gain lot through the HODL cap and the
+  `⁺` (#20).
 - The vault reads `feeGrowthInside` / `lvrGrowthInside` before removing liquidity: removing a position's
   last liquidity clears its ticks in v4 (and deregisters them in the hook).
 - The fee (token1 value) is split pro rata over the withdrawn amounts and paid in ERC20s by the vault.

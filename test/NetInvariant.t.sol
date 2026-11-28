@@ -52,6 +52,9 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     uint256 public swapReverts;
     bytes public lastSwapRevert;
     uint256 public calls;
+    mapping(address => bool) public merged; // the LP's open account has taken a top-up (#22)
+    uint256 public carryGrewOnExit; // a withdrawal raised an LP's hwmCarry; must stay 0
+    uint256 public carriesSet; // top-ups that crystallised a hurdle (coverage)
 
     function setUp() public {
         deployFreshManagerAndRouters();
@@ -209,8 +212,12 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         calls++;
         address lp = lps[who % 2];
         uint256 a = bound(amt, 1e16, 1e21);
+        bool topUp = vault.balanceOf(lp) > 0;
         vm.prank(lp);
-        try vault.deposit(a, a, 0) {} catch {}
+        try vault.deposit(a, a, 0) {
+            if (topUp) merged[lp] = true;
+            if (topUp && vault.getLp(lp).hwmCarry > 0) carriesSet++;
+        } catch {}
     }
 
     function h_withdraw(uint256 who, uint256 frac, uint256 dt) external {
@@ -224,8 +231,11 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         (,, int256 h) = vault.previewExitFee(lp, shares);
         uint256 c0 = currency0.balanceOf(CURATOR);
         uint256 c1 = currency1.balanceOf(CURATOR);
+        uint256 carry = vault.getLp(lp).hwmCarry;
         vm.prank(lp);
         vault.withdraw(shares, lp);
+        if (vault.getLp(lp).hwmCarry > carry) carryGrewOnExit++;
+        if (shares == sh) merged[lp] = false;
         uint256 fee = _value(currency0.balanceOf(CURATOR) - c0, currency1.balanceOf(CURATOR) - c1);
         feeTaken += fee;
         feeBound += _bound(shares, sh, h);
@@ -253,6 +263,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     /// @dev Coverage, visible with -vv.
     function afterInvariant() external {
         emit log_named_uint("exits", exits);
+        emit log_named_uint("top-ups with carry", carriesSet);
         emit log_named_uint("fees taken (token1)", feeTaken);
         emit log_named_uint("fee bound (token1)", feeBound);
     }
@@ -281,6 +292,17 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
 
     function invariant_feeBoundedByPerfTimesH() public view {
         assertLe(feeTaken, feeBound, "sum fees <= PERF * sum phi * max(0, H)");
+    }
+
+    /// @dev #22 carry rules: only a top-up merge sets hwmCarry; a withdrawal only scales it down, and a full
+    ///      exit clears it with the account.
+    function invariant_carryOnlyFromMerges() public view {
+        assertEq(carryGrewOnExit, 0, "an exit never raises the carry");
+        for (uint256 i; i < 2; i++) {
+            NetVault.Lp memory p = vault.getLp(lps[i]);
+            if (!merged[lps[i]]) assertEq(p.hwmCarry, 0, "no carry without a top-up");
+            if (p.entryTs == 0) assertEq(p.hwmCarry, 0, "closed account holds no carry");
+        }
     }
 
     function invariant_meterNeverRevertsASwap() public view {
