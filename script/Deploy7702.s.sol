@@ -141,7 +141,7 @@ contract Deploy7702 is Script {
     function _vaultCode(Plan memory p) internal pure returns (bytes memory) {
         return abi.encodePacked(
             type(NetVault).creationCode,
-            abi.encode(p.pm, p.hook, p.key, p.eoa, uint16(2000), int24(-2000), int24(2000), uint16(50))
+            abi.encode(p.pm, p.hook, p.key, p.eoa, uint16(2000), int24(-2000), int24(2000), uint16(50), uint16(50))
         );
     }
 

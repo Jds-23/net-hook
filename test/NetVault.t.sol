@@ -12,6 +12,8 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ModifyLiquidityParams, SwapParams} from "v4-core/src/types/PoolOperation.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {Currency, CurrencyLibrary} from "v4-core/src/types/Currency.sol";
+import {PoolSwapTest} from "v4-core/src/test/PoolSwapTest.sol";
+import {FixedPointMathLib} from "solmate/src/utils/FixedPointMathLib.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
@@ -32,6 +34,7 @@ contract NetVaultTest is Test, Deployers {
     int24 constant VLO = -2000;
     int24 constant VHI = 2000;
     uint16 constant REBAL_BPS = 50; // MAX_REBAL_COST_BPS default
+    uint16 constant DRIFT_BPS = 50; // MAX_DRIFT_BPS default
     address constant CURATOR = address(0xC0FFEE);
     address constant ALICE = address(0xA11CE);
     address constant BOB = address(0xB0B);
@@ -54,7 +57,7 @@ contract NetVaultTest is Test, Deployers {
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
 
-        vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS);
+        vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, DRIFT_BPS);
         _fund(ALICE);
         _fund(BOB);
     }
@@ -94,6 +97,39 @@ contract NetVaultTest is Test, Deployers {
                 key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 0, salt: 0}), ""
             );
         }
+    }
+
+    /// @dev Exact |p/P̂ − 1| ≤ bps on the squares of the live and P̂ sqrt prices (independent of the vault's
+    ///      sqrt-form check).
+    function _withinDrift(uint256 bps) internal view returns (bool) {
+        (uint160 s,,,) = manager.getSlot0(id);
+        uint160 h = _sHat();
+        uint256 p = uint256(s) * s * 10_000;
+        uint256 q = uint256(h) * h;
+        return p <= q * (10_000 + bps) && p >= q * (10_000 - bps);
+    }
+
+    /// @dev Swap the live price to exactly `target` (in the same block P̂ does not move).
+    function _moveTo(uint160 target) internal {
+        (uint160 s,,,) = manager.getSlot0(id);
+        if (s == target) return;
+        swapRouter.swap(
+            key,
+            SwapParams({zeroForOne: s > target, amountSpecified: -1e30, sqrtPriceLimitX96: target}),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ""
+        );
+    }
+
+    /// @dev #24: deposit and withdraw revert when the live price is more than MAX_DRIFT_BPS from P̂. Scenario
+    ///      tests that move the price with one-sided swaps bring it back to P̂ before a vault action: one more
+    ///      swap, seen by the vault and the reference model alike.
+    function _align() internal {
+        if (!_withinDrift(DRIFT_BPS)) _moveTo(_sHat());
+    }
+
+    function _sHat() internal view returns (uint160 h) {
+        (h,) = hook.closeState(id);
     }
 
     function _noise(uint256 rounds, uint32 dt) internal {
@@ -234,6 +270,7 @@ contract NetVaultTest is Test, Deployers {
             if ((seed >> 210) % 4 == 0) {
                 // A vault sync mid-way values the fees collected so far at the P̂ of that moment; make
                 // the reference crystallise at the same moment.
+                _align();
                 _deposit(BOB, 1e10, 1e10);
                 refA.checkpoint(_ctx());
             }
@@ -273,7 +310,7 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_exit_neverInRange_paysZero() public {
-        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000, REBAL_BPS);
+        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000, REBAL_BPS, DRIFT_BPS);
         vm.startPrank(ALICE);
         MockERC20(Currency.unwrap(currency0)).approve(address(v2), type(uint256).max);
         MockERC20(Currency.unwrap(currency1)).approve(address(v2), type(uint256).max);
@@ -378,9 +415,13 @@ contract NetVaultTest is Test, Deployers {
             int256 amt = int256((seed >> 32) % 2e20) - 1e20;
             _step(uint32(seed % 1500), amt);
             if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
-            if (i == n / 2) _deposit(BOB, 5e19, 5e19);
+            if (i == n / 2) {
+                _align();
+                _deposit(BOB, 5e19, 5e19);
+            }
         }
         _step(1, 0);
+        _align();
         address who = seed % 2 == 0 ? ALICE : BOB;
         uint256 sh = vault.balanceOf(who);
         uint256 shares = bound(frac, 1, sh);
@@ -436,7 +477,8 @@ contract NetVaultTest is Test, Deployers {
         assertApproxEqAbs(t1.costC, t0.costC + cost, 2, "cost booked to the LP");
         assertEq(vault.getLp(ALICE).lF, lF, "benchmark not resized");
         assertGe(t1.feeF, t0.feeF, "benchmark earns the swap's fees too");
-        // Withdraw still works on the new range.
+        // Withdraw still works on the new range (once the live price, moved by the swap, is back at P̂).
+        _align();
         (uint256 o0, uint256 o1) = _withdraw(ALICE, sh);
         assertGt(o0 + o1, 0);
         assertEq(vault.totalSupply(), 0);
@@ -484,7 +526,7 @@ contract NetVaultTest is Test, Deployers {
 
     /// @dev Swap the vault's runtime for one built with cap `bps` (the cap is an immutable; storage stays).
     function _setCap(uint16 bps) internal {
-        NetVault tmp = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps);
+        NetVault tmp = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps, DRIFT_BPS);
         vm.etch(address(vault), address(tmp).code);
         assertEq(vault.MAX_REBAL_COST_BPS(), bps);
     }
@@ -506,10 +548,10 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_ctor_rebalCap_bounded() public {
-        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000);
+        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000, DRIFT_BPS);
         assertEq(v.MAX_REBAL_COST_BPS(), 1000);
         vm.expectRevert(abi.encodeWithSelector(NetVault.RebalCapTooHigh.selector, uint16(1001)));
-        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1001);
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1001, DRIFT_BPS);
         assertEq(vault.MAX_REBAL_COST_BPS(), 50, "default");
     }
 
@@ -648,6 +690,7 @@ contract NetVaultTest is Test, Deployers {
         _noise(5, 30);
         _step(W, 3e19);
         _step(1, 0);
+        _align();
         _twin(1e20);
         assertEq(vault.getLp(ALICE).hwmCarry, 0);
         _assertCarry(0);
@@ -745,18 +788,22 @@ contract NetVaultTest is Test, Deployers {
             if ((seed >> 200) % 2 == 0) swap(key, amt < 0, -(amt > 0 ? amt : -amt), "");
             uint256 op = (seed >> 210) % 6;
             if (op == 0) {
+                _align();
                 _deposit(BOB, 1e10, 1e10); // a sync values fees at this P̂
                 refA.checkpoint(_ctx());
             } else if (op == 1) {
                 _step(1, 0);
+                _align();
                 _twin(1e18 + (seed >> 100) % 2e20); // top-up
             } else if (op == 2) {
                 _step(1, 0);
+                _align();
                 uint256 sh = vault.balanceOf(ALICE);
                 _twinExit(bound(seed >> 120, 1, sh - sh / 10)); // partial: keep ≥ 10%
             }
         }
         _step(1, 0);
+        _align();
         _assertTwin(1e9);
         _assertCarry(1e9);
         uint256 sh = vault.balanceOf(ALICE);
@@ -772,5 +819,177 @@ contract NetVaultTest is Test, Deployers {
         assertLe(fee, want, "fee <= rule");
         if (h <= 0) assertEq(fee, 0);
         else assertLe(fee * 10_000 * sh, 2000 * uint256(h) * part + sh * 10_000, "fee <= PERF * phi * H");
+    }
+
+    // ---------------------------------------------------------------- #24: drift guard (live price vs P̂)
+
+    function test_ctor_driftCap_bounded() public {
+        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1000);
+        assertEq(v.MAX_DRIFT_BPS(), 1000);
+        vm.expectRevert(NetVault.DriftCapTooHigh.selector);
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1001);
+        assertEq(vault.MAX_DRIFT_BPS(), 50, "default");
+    }
+
+    /// @dev Exact √p bounds of |p/P̂ − 1| ≤ bps: the largest √p above P̂ and the smallest below (on squares).
+    function _driftBounds(uint256 bps) internal view returns (uint160 up, uint160 dn) {
+        uint256 q = uint256(_sHat()) * _sHat();
+        up = uint160(FixedPointMathLib.sqrt(q * (10_000 + bps) / 10_000));
+        uint256 t = (q * (10_000 - bps) + 9_999) / 10_000;
+        uint256 r = FixedPointMathLib.sqrt(t);
+        dn = uint160(r * r < t ? r + 1 : r);
+    }
+
+    /// @dev At √p the vault takes BOB's deposit and ALICE's partial withdraw, or reverts both with Drift.
+    function _assertGuard(uint160 sqrtP, bool ok) internal {
+        uint256 snap = vm.snapshotState();
+        _moveTo(sqrtP);
+        (uint160 s,,,) = manager.getSlot0(id);
+        assertEq(s, sqrtP, "live price set");
+        assertEq(_withinDrift(DRIFT_BPS), ok, "oracle agrees");
+        uint256 sh = vault.balanceOf(ALICE);
+        if (!ok) {
+            vm.expectRevert(NetVault.Drift.selector);
+            _deposit(BOB, 1e19, 1e19);
+            vm.expectRevert(NetVault.Drift.selector);
+            _withdraw(ALICE, sh / 2);
+        } else {
+            assertGt(_deposit(BOB, 1e19, 1e19), 0);
+            (uint256 o0, uint256 o1) = _withdraw(ALICE, sh / 2);
+            assertGt(o0 + o1, 0);
+        }
+        vm.revertToState(snap);
+    }
+
+    /// @dev Boundary on both sides, to one wei of √p: the guard passes just inside the exact price bound and
+    ///      reverts just outside it. Same block, so P̂ stays put.
+    function test_drift_boundary() public {
+        _deposit(ALICE, 1e20, 1e20);
+        (uint160 up, uint160 dn) = _driftBounds(DRIFT_BPS);
+        _assertGuard(up - 1, true);
+        _assertGuard(up + 1, false);
+        _assertGuard(dn + 1, true);
+        _assertGuard(dn - 1, false);
+        _assertGuard(_sHat(), true);
+    }
+
+    /// @dev Against the exact oracle on squares: the guard never lets through a price outside the cap (its
+    ///      rounding is toward reverting) and never refuses one inside the cap by a margin of 1e-8 in p.
+    function testFuzz_drift_matchesExactBound(uint256 x) public {
+        _deposit(ALICE, 1e20, 1e20);
+        uint256 h = _sHat();
+        uint160 s = uint160(bound(x, h * 9960 / 10_000, h * 10_040 / 10_000)); // ±0.4% in √p ≈ ±0.8% in p
+        _moveTo(s);
+        vm.prank(BOB);
+        try vault.deposit(1e19, 1e19, 0) {
+            assertTrue(_withinDrift(DRIFT_BPS), "never lenient");
+        } catch (bytes memory e) {
+            assertEq(bytes4(e), NetVault.Drift.selector);
+            uint256 p = uint256(s) * s * 1e12;
+            uint256 q = h * h;
+            uint256 b = uint256(DRIFT_BPS) * 1e8; // bps in 1e-12
+            bool inside = p <= q * (1e12 + b - 1e4) && p >= q * (1e12 - b + 1e4);
+            assertFalse(inside, "refused well inside the cap");
+        }
+    }
+
+    /// @dev Drift is on price, not √price: 50 ticks above P̂ is a 0.25% move in √p but 0.5012% in p and
+    ///      reverts; 49 ticks (0.4912%) passes. Below, 50 ticks (−0.4988%) passes and 51 (−0.5087%) reverts.
+    function test_drift_onPriceNotSqrt() public {
+        _deposit(ALICE, 1e20, 1e20);
+        int24 t = TickMath.getTickAtSqrtPrice(_sHat());
+        assertEq(TickMath.getSqrtPriceAtTick(t), _sHat(), "P-hat sits on a tick");
+        _assertGuard(TickMath.getSqrtPriceAtTick(t + 49), true);
+        _assertGuard(TickMath.getSqrtPriceAtTick(t + 50), false);
+        _assertGuard(TickMath.getSqrtPriceAtTick(t - 50), true);
+        _assertGuard(TickMath.getSqrtPriceAtTick(t - 51), false);
+    }
+
+    /// @dev The guard reads P̂ after the vault's own poke: once windows close at the new price, P̂ catches up
+    ///      and the same live price is accepted again.
+    function test_drift_clearsWhenPHatCatchesUp() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _step(1, 3e19); // one-sided move of several percent in p
+        _step(1, 0);
+        assertFalse(_withinDrift(DRIFT_BPS));
+        vm.expectRevert(NetVault.Drift.selector);
+        _deposit(BOB, 1e19, 1e19);
+        _step(2 * W, 0); // windows close at the new price
+        assertTrue(_withinDrift(DRIFT_BPS));
+        assertGt(_deposit(BOB, 1e19, 1e19), 0);
+    }
+
+    /// @dev Emergency exit: skips the guard, returns the same pro-rata tokens and charges the larger of the
+    ///      fees at P̂ and at the live price, so it is never cheaper than the guarded exit.
+    function test_emergencyWithdraw_bypassesGuard_worseOfFee() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _deposit(BOB, 1e20, 1e20);
+        _step(3600, 0);
+        _noise(40, 60);
+        _step(W, 0);
+        _step(1, 0);
+        uint256 sh = vault.balanceOf(ALICE);
+
+        // At P̂ the two exits are the same.
+        uint256 snap = vm.snapshotState();
+        _moveTo(_sHat());
+        (uint256 want,,) = vault.previewExitFee(ALICE, sh);
+        assertGt(want, 0, "a winning hold");
+        uint256[4] memory a = _exitPaid(sh, false);
+        vm.revertToState(snap);
+        _moveTo(_sHat());
+        uint256[4] memory b = _exitPaid(sh, true);
+        for (uint256 i; i < 4; i++) {
+            assertEq(a[i], b[i], "same tokens out, same fee");
+        }
+        vm.revertToState(snap);
+
+        // Live price 2% either way: withdraw reverts; the emergency exit passes and costs at least the fee at P̂.
+        int24 t = TickMath.getTickAtSqrtPrice(_sHat());
+        for (uint256 k; k < 2; k++) {
+            snap = vm.snapshotState();
+            _moveTo(TickMath.getSqrtPriceAtTick(k == 0 ? t + 200 : t - 200));
+            vm.expectRevert(NetVault.Drift.selector);
+            _withdraw(ALICE, sh);
+            (want,,) = vault.previewExitFee(ALICE, sh);
+            b = _exitPaid(sh, true);
+            assertGt(b[0] + b[1], 0, "LP gets out");
+            assertEq(vault.balanceOf(ALICE), 0);
+            assertGe(_value(b[2], b[3]) + 3, want, "never below the fee at P-hat");
+            vm.revertToState(snap);
+        }
+    }
+
+    /// @dev Worse-of bites where H binds: the LPs enter at p₀, the price moves and P̂ follows, so H at P̂
+    ///      carries the IL of the move and is below E'. With the live price back at p₀ the IL is gone, H at the
+    ///      live price is higher, and the emergency exit charges more than the guarded fee at P̂ would.
+    function test_emergencyWithdraw_hBindsAtLive_paysMore() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _deposit(BOB, 1e20, 1e20);
+        _step(3600, 0);
+        _noise(40, 60);
+        _step(5, -5e19); // move up, then let P̂ follow
+        _step(3 * W, 0);
+        _step(W, 0);
+        _step(1, 0);
+        uint256 sh = vault.balanceOf(ALICE);
+        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, sh);
+        assertGt(want, 0);
+        assertLt(h, excess - int256(vault.getLp(ALICE).hwmCarry), "H binds at P-hat");
+        _moveTo(TickMath.getSqrtPriceAtTick(0)); // live back at the entry price
+        vm.expectRevert(NetVault.Drift.selector);
+        _withdraw(ALICE, sh);
+        uint256[4] memory b = _exitPaid(sh, true);
+        assertGt(_value(b[2], b[3]), want + want / 20, "fee at the live price, > 5% above the fee at P-hat");
+    }
+
+    /// @dev ALICE exits `sh` (guarded or emergency); return [out0, out1, curator fee0, curator fee1].
+    function _exitPaid(uint256 sh, bool emergency) internal returns (uint256[4] memory r) {
+        (uint256 c0, uint256 c1) = _bal(CURATOR);
+        vm.prank(ALICE);
+        (r[0], r[1]) = emergency ? vault.emergencyWithdraw(sh, ALICE) : vault.withdraw(sh, ALICE);
+        (uint256 c0b, uint256 c1b) = _bal(CURATOR);
+        r[2] = c0b - c0;
+        r[3] = c1b - c1;
     }
 }
