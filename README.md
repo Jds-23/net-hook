@@ -73,6 +73,21 @@ of each token).
 Pool: 5bp, tick spacing 10, id `0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30`,
 background liquidity 1e21 on ±60000; the vault's first deposit is registered with the meter.
 
+First sponsored UI userOps (2026-11-28, `pnpm ui`). These are ERC-4337 v0.7 userOps from the demo EOA
+`0x13e7739f3826f71eb723daea7f6538f7d160aacd`, delegated by 7702 to Kernel v3.3. The ZeroDev paymaster
+`0x777777777777aec03fd955926dbf81597e66834c` paid the gas, and every userOp has `success` = true.
+
+| Action | Block | txHash | userOpHash |
+|---|---|---|---|
+| Faucet (type-4 tx carrying the 7702 authorization) | 68994980 | `0xb26dd3eb31eee6998a336696d7e6a96ae53dae53b38b906d0a79840c7194623c` | `0x8fac80b5498449e421c0b485b2fccc77fa53007cd06c77c714243415961c4e4f` |
+| Deposit | 68995033 | `0x61824b9a917785f87a86ef295cd0151a5eaffe0aca4db3ae22a2ce028e3a2f06` | `0x4e5e68572a5c2efddd8152ddc73ef1c02084c09e871c20edd068270915390cc6` |
+| Swap | 68995052 | `0x3642543d02f72e3449fb5d991ea457b44613df99b1d9ccd3437c28e5ae9ea146` | `0x8b2bbfccfdd07c51a027db57e5ec22f956efab76d68aa5b5ce8f8a4420edf70a` |
+| Withdraw (partial) | 68995095 | `0xe55cbfe305f8d346a6a58753eab7d1da8937516ad8a44a67e65c70b2e895c648` | `0xd0b8e8b790488827255073f078e718f83faa4d4fee1bf39556f7a165fe61879d` |
+
+The withdraw came 62 s after the deposit, which is under `minHold`, so the exit fee followed the short-hold rule:
+expected LVR stands in for realised LVR, and the fees earned are kept. The swap in between earned fees, so the
+excess was positive. `ExitFee` reports fee0 1.51e14, fee1 1.48e14, excess 3.36e15 (whole account), hodlPnl 3.71e15.
+
 Superseded (other ABIs; kept in the SDK's `superseded` list for old events only):
 - 2026-11-23, deploy block 68496985: phase-2 hook `0x196cC4B275F7D9778C504C5c815C1Da3aC231F81` (per-position
   accounts, `ExitFeeCharged`, return-delta bit), vault `0x76057C0a2D75c43B5e1Ee1A9B08e685126C593cF`, pool
