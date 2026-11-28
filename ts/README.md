@@ -64,7 +64,7 @@ Amounts are decimal strings in token units (18 decimals). With `--raw`, they are
 |---|---|
 | `--rpc-url` | `https://sepolia.unichain.org` |
 | `--hook` | `0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80` |
-| `--vault` | `0x64390Af2eE998E3A08BFE3e762A98a0a0dbea339` |
+| `--vault` | `0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e` |
 | `--private-key` | `PRIVATE_KEY` env |
 | `--account` | none. Names a Foundry keystore in `~/.foundry/keystores`. |
 | `--raw` | off |

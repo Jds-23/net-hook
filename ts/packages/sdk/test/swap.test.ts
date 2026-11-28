@@ -50,8 +50,9 @@ test('exact-input swap lands the quoted amount', async () => {
   await run([mintCall({ token: d.token0, amount: amountIn, to: me })])
   const { sqrtPriceX96 } = await getSlot0(client, { stateView: d.stateView, poolId: d.poolId })
   const { amountOut } = await quoteExactInput(client, { quoter: d.quoter, key, zeroForOne: true, amountIn })
-  expect(amountOut).toBeGreaterThan((amountIn * 9990n) / 10_000n)
-  expect(amountOut).toBeLessThan(amountIn)
+  const atSpot = (amountIn * sqrtPriceX96 * sqrtPriceX96) >> 192n
+  expect(amountOut).toBeGreaterThan((atSpot * 9990n) / 10_000n)
+  expect(amountOut).toBeLessThan(atSpot)
 
   const [in0, out0] = await Promise.all([balance(d.token0), balance(d.token1)])
   await run(
