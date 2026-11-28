@@ -83,6 +83,10 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
   bounds with two LPs; rebalance books the swap cost exactly, re-registers ranges and keeps ℓ_f;
   roll-gaming: a per-position account on the new range (the reference model on a direct position)
   charges its win, the vault's per-LP account nets the earlier loss and charges 0.
+  Rebalance cost cap (#23): constructor bound (1,000 ok, 1,001 reverts); at b = ⌈cost·1e4/V⌉ the same
+  swap passes with cap b and reverts with cap b − 1 (same cost and V in the error), and the passing one
+  books the cost to net_c pro rata; a cap of 0 still allows a roll without a swap; a large dump above
+  the default 50 bp reverts and moves nothing.
   HWM carry (#22): a top-up after MIN_HOLD crystallises the hurdle into `hwmCarry` and matches the
   reference model, and a top-up inside MIN_HOLD sets no carry. An under-water top-up pays less than
   the new lot alone while the loss lot has not recovered, and once it has, pays no less than the loss
@@ -113,7 +117,7 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
 
 Vault, whole transaction (test gas report, includes the PoolManager and hook frames): deposit ≈ 634k,
 withdraw ≈ 524k, rebalance with swap ≈ 808k (median; the test mix changed in #17). Runtime sizes
-(`forge build --sizes`): NetHook 14,310 B (22,583 B before #17 removed the accounts), NetVault 23,442 B (22,981 B before #22).
+(`forge build --sizes`): NetHook 14,310 B (22,583 B before #17 removed the accounts), NetVault 23,646 B (23,442 B before #23, 22,981 B before #22).
 
 ## Deviations from the spec
 - `afterInitialize` seeds `cum` with the initial tick from the window start. The spec's `cum = 0` would drag
@@ -142,7 +146,11 @@ withdraw ≈ 524k, rebalance with swap ≈ 808k (median; the test mix changed in
 - Vault curator side is booked by per-share indices at each vault action; token0 fees are valued at the
   P̂ of the sync that collects them.
 - Rebalance cost = value paid − value received in the curator's swap, at P̂, if positive (gains are not
-  credited). It lowers the curator's fee but is a real LP loss; there is no cost cap.
+  credited). It lowers the curator's fee but is a real LP loss, so it is capped (#23): a rebalance
+  reverts with `RebalCostTooHigh(cost, value)` if `cost·10⁴ > V·MAX_REBAL_COST_BPS`, V = vault value at
+  P̂ before the swap. `MAX_REBAL_COST_BPS` is a constructor immutable (default 50 in the deploy scripts,
+  ≤ 1,000: a larger per-rebalance cap would not protect principal). Paid is valued rounded up, received
+  and V rounded down, so the check rounds against the curator.
 - Vault shares are non-transferable (a transfer would move H and HWM between accounts).
 - Vault accounts keep fees and LVR apart (`accFeeC`, `accLvrC`, `accFeeF`, `accLvrF`) and crystallise
   them whenever the LP's shares change, since the short-hold rule replaces only the LVR part. The spec has a single `accruedF`.

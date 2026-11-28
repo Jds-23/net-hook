@@ -31,6 +31,7 @@ contract NetVaultTest is Test, Deployers {
     uint32 constant W = 600;
     int24 constant VLO = -2000;
     int24 constant VHI = 2000;
+    uint16 constant REBAL_BPS = 50; // MAX_REBAL_COST_BPS default
     address constant CURATOR = address(0xC0FFEE);
     address constant ALICE = address(0xA11CE);
     address constant BOB = address(0xB0B);
@@ -53,7 +54,7 @@ contract NetVaultTest is Test, Deployers {
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
 
-        vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI);
+        vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS);
         _fund(ALICE);
         _fund(BOB);
     }
@@ -272,7 +273,7 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_exit_neverInRange_paysZero() public {
-        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000);
+        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000, REBAL_BPS);
         vm.startPrank(ALICE);
         MockERC20(Currency.unwrap(currency0)).approve(address(v2), type(uint256).max);
         MockERC20(Currency.unwrap(currency1)).approve(address(v2), type(uint256).max);
@@ -477,6 +478,108 @@ contract NetVaultTest is Test, Deployers {
         assertGt(perPositionFee, 0, "per-position account charges B's win");
         assertLt(vaultFee, perPositionFee, "per-LP account nets A's loss");
         assertEq(vaultFee, 0);
+    }
+
+    // ---------------------------------------------------------------- #23: rebalance cost cap
+
+    /// @dev Swap the vault's runtime for one built with cap `bps` (the cap is an immutable; storage stays).
+    function _setCap(uint16 bps) internal {
+        NetVault tmp = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps);
+        vm.etch(address(vault), address(tmp).code);
+        assertEq(vault.MAX_REBAL_COST_BPS(), bps);
+    }
+
+    /// @dev Rebalance to [lo, hi) selling `amt` token0; on a cap revert return the error's (cost, value).
+    function _tryRebalance(int24 lo, int24 hi, int256 amt) internal returns (bool ok, uint256 c, uint256 v) {
+        SwapParams memory sp =
+            SwapParams({zeroForOne: true, amountSpecified: amt, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1});
+        vm.prank(CURATOR);
+        try vault.rebalance(lo, hi, sp) returns (uint256 cost) {
+            return (true, cost, 0);
+        } catch (bytes memory e) {
+            assertEq(bytes4(e), NetVault.RebalCostTooHigh.selector, "cap error");
+            assembly {
+                c := mload(add(e, 36))
+                v := mload(add(e, 68))
+            }
+        }
+    }
+
+    function test_ctor_rebalCap_bounded() public {
+        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000);
+        assertEq(v.MAX_REBAL_COST_BPS(), 1000);
+        vm.expectRevert(abi.encodeWithSelector(NetVault.RebalCapTooHigh.selector, uint16(1001)));
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1001);
+        assertEq(vault.MAX_REBAL_COST_BPS(), 50, "default");
+    }
+
+    /// @dev Cap 0 forbids any swap loss, but a roll without a swap costs 0 and passes (cost == cap).
+    function test_rebalance_zeroCap_noSwapPasses() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _step(60, 0);
+        _setCap(0);
+        (bool ok, uint256 c,) = _tryRebalance(-1000, 1400, 0);
+        assertTrue(ok);
+        assertEq(c, 0);
+        assertEq(vault.tickLower(), -1000);
+    }
+
+    /// @dev Boundary: with b = ⌈cost·1e4 / value⌉ the rebalance passes at cap b and reverts at b − 1,
+    ///      with the same cost and pre-swap value at P̂ as the cap-0 probe. The passing rebalance books
+    ///      the cost to net_c exactly as before.
+    function test_rebalance_costCap_boundary() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _deposit(BOB, 5e19, 5e19);
+        _step(3600, 0);
+        _noise(5, 60);
+        _step(W, 0);
+        _step(1, 0);
+        uint256 tv = vault.totalValue();
+
+        _setCap(0);
+        (bool ok, uint256 cost, uint256 value) = _tryRebalance(-1000, 1400, -2e19);
+        assertFalse(ok, "cap 0 reverts on any loss");
+        assertGt(cost, 0);
+        assertApproxEqRel(value, tv, 1e15, "value at P-hat before the swap (incl. just-collected fees)");
+        uint256 b = (cost * 10_000 + value - 1) / value;
+        assertGt(b, 1, "boundary above 1 bp");
+        assertLe(b, REBAL_BPS, "a normal swap fits the default cap");
+
+        _setCap(uint16(b - 1));
+        (bool ok2, uint256 cost2, uint256 value2) = _tryRebalance(-1000, 1400, -2e19);
+        assertFalse(ok2, "reverts just below the boundary");
+        assertEq(cost2, cost);
+        assertEq(value2, value);
+
+        _setCap(uint16(b));
+        NetVault.Totals memory a0 = vault.pendingTotals(ALICE);
+        NetVault.Totals memory b0 = vault.pendingTotals(BOB);
+        (bool ok3, uint256 cost3,) = _tryRebalance(-1000, 1400, -2e19);
+        assertTrue(ok3, "passes at the boundary");
+        assertEq(cost3, cost, "same swap");
+        assertEq(vault.tickLower(), -1000);
+        NetVault.Totals memory a1 = vault.pendingTotals(ALICE);
+        NetVault.Totals memory b1 = vault.pendingTotals(BOB);
+        assertApproxEqAbs(a1.costC + b1.costC - a0.costC - b0.costC, cost, 2, "cost booked to net_c");
+        assertApproxEqAbs(
+            a1.costC - a0.costC, cost * vault.balanceOf(ALICE) / vault.totalSupply(), 2, "pro rata by shares"
+        );
+    }
+
+    /// @dev Default cap 50 bp: dumping all idle token0 into the pool loses far more at P̂ and reverts;
+    ///      nothing moves.
+    function test_rebalance_aboveDefaultCap_reverts() public {
+        _deposit(ALICE, 1e20, 1e20);
+        _step(60, 0);
+        _step(1, 0);
+        bytes32 pk = vault.positionKey();
+        uint128 l = vault.liquidity();
+        (bool ok, uint256 cost, uint256 value) = _tryRebalance(-1000, 1400, -9e19);
+        assertFalse(ok);
+        assertGt(cost * 10_000, value * REBAL_BPS, "above 50 bp");
+        assertEq(vault.positionKey(), pk, "range unchanged");
+        assertEq(vault.liquidity(), l);
+        assertEq(vault.pendingTotals(ALICE).costC, 0, "nothing booked");
     }
 
     // ---------------------------------------------------------------- #22: HWM carry (top-up, partial exit)

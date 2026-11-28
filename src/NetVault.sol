@@ -44,6 +44,8 @@ contract NetVault is ERC20, IUnlockCallback {
     error ZeroShares();
     error Slippage();
     error InsufficientShares();
+    error RebalCapTooHigh(uint16 bps);
+    error RebalCostTooHigh(uint256 cost, uint256 value);
 
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
@@ -56,11 +58,14 @@ contract NetVault is ERC20, IUnlockCallback {
     bytes internal constant REGISTER = hex"01"; // meter-only registration
     uint256 internal constant Q64 = 1 << 64;
     uint256 internal constant H_DUST_DIV = 1_000_000; // as the hook: H_DUST = deposited value / 1e6
+    uint16 internal constant REBAL_CAP_LIMIT = 1_000; // MAX_REBAL_COST_BPS ≤ 10% (see constructor)
 
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
     address public immutable curator;
     uint16 public immutable perfBps;
+    /// @notice Max rebalance swap cost at P̂, in bps of the vault's value at P̂ before the swap (#23).
+    uint16 public immutable MAX_REBAL_COST_BPS;
     PoolId public immutable id;
     Currency internal immutable c0;
     Currency internal immutable c1;
@@ -114,14 +119,18 @@ contract NetVault is ERC20, IUnlockCallback {
         address _curator,
         uint16 _perfBps,
         int24 _tickLower,
-        int24 _tickUpper
+        int24 _tickUpper,
+        uint16 _maxRebalCostBps
     ) ERC20("Net vault share", "NETV", 18) {
         if (key_.currency0.isAddressZero()) revert NativeUnsupported();
         if (_perfBps > _hook.MAX_PERF_BPS()) revert NetHook.PerfTooHigh(_perfBps);
+        // A cap above 10% of the vault per rebalance would not stop a curator draining principal.
+        if (_maxRebalCostBps > REBAL_CAP_LIMIT) revert RebalCapTooHigh(_maxRebalCostBps);
         poolManager = _poolManager;
         hook = _hook;
         curator = _curator;
         perfBps = _perfBps;
+        MAX_REBAL_COST_BPS = _maxRebalCostBps;
         id = key_.toId();
         c0 = key_.currency0;
         c1 = key_.currency1;
@@ -160,7 +169,8 @@ contract NetVault is ERC20, IUnlockCallback {
 
     /// @notice Curator: move the vault to [lo, hi), optionally swapping idle tokens through the pool on the
     ///         way. The swap's cost at P̂ (value paid − value received, if positive) is charged to the
-    ///         curator side of every LP (spec §2.5); ℓ_f is not resized.
+    ///         curator side of every LP (spec §2.5); ℓ_f is not resized. Reverts if that cost is above
+    ///         MAX_REBAL_COST_BPS of the vault's value at P̂ before the swap.
     function rebalance(int24 lo, int24 hi, SwapParams calldata swap) external returns (uint256 cost) {
         if (msg.sender != curator) revert NotCurator();
         cost = abi.decode(poolManager.unlock(abi.encode(REBALANCE, abi.encode(lo, hi, swap))), (uint256));
@@ -507,12 +517,15 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     function _rebalance(int24 lo, int24 hi, SwapParams memory sp) internal returns (uint256 cost) {
+        uint256 v = _vaultValue(_sHat()); // before the swap, fees just collected by `_sync` included
         uint128 l = liquidity();
         if (l > 0) {
             (BalanceDelta d,) = _modify(-int256(uint256(l)));
             _takeToIdle(d);
         }
         if (sp.amountSpecified != 0) cost = _swap(sp);
+        // Cost is rounded up (paid up, received down) and v down, so the check rounds against the curator.
+        if (cost * 10_000 > v * MAX_REBAL_COST_BPS) revert RebalCostTooHigh(cost, v);
         tickLower = lo;
         tickUpper = hi;
         if (idle0 > 0 || idle1 > 0) _addLiquidity(address(this), idle0, idle1);
