@@ -53,6 +53,7 @@ contract Deploy7702 is Script {
         address lpRouter;
         address swapRouter;
         address vault;
+        address accountant; // created by the vault constructor (CREATE, nonce 1)
         PoolKey key;
     }
 
@@ -104,6 +105,7 @@ contract Deploy7702 is Script {
             hooks: IHooks(p.hook)
         });
         p.vault = _c2(_salt(p, "vault"), _vaultCode(p));
+        p.accountant = vm.computeCreateAddress(p.vault, 1);
     }
 
     /// @dev HookMiner.find, minus its "no code yet" filter: the first matching salt is stable across
@@ -155,14 +157,29 @@ contract Deploy7702 is Script {
         return BatchExecutor.Call(target, 0, data);
     }
 
-    /// @dev Deploys: hook, tokens, routers.
-    function _batchA(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
-        c = new BatchExecutor.Call[](5);
-        c[0] = _create(p.hookSalt, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL)));
-        c[1] = _create(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
-        c[2] = _create(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
-        c[3] = _create(_salt(p, "lpRouter"), _lpRouterCode(p));
-        c[4] = _create(_salt(p, "swapRouter"), _swapRouterCode(p));
+    /// @dev Deploys: hook, tokens, routers. Tokens and routers use EOA-scoped salts and do not depend on
+    ///      the hook, so a redeploy from the same EOA (new hook bits, #18) reuses them: any of those
+    ///      already on-chain is left out (the factory reverts on an occupied address).
+    function _batchA(Plan memory p) internal view returns (BatchExecutor.Call[] memory c) {
+        BatchExecutor.Call[5] memory all = [
+            _create(p.hookSalt, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL))),
+            _create(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA")),
+            _create(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB")),
+            _create(_salt(p, "lpRouter"), _lpRouterCode(p)),
+            _create(_salt(p, "swapRouter"), _swapRouterCode(p))
+        ];
+        address ta = _c2(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
+        address tb = _c2(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
+        address[5] memory at = [p.hook, ta, tb, p.lpRouter, p.swapRouter];
+        uint256 n;
+        for (uint256 i; i < 5; i++) {
+            if (at[i].code.length == 0) n++;
+        }
+        c = new BatchExecutor.Call[](n);
+        n = 0;
+        for (uint256 i; i < 5; i++) {
+            if (at[i].code.length == 0) c[n++] = all[i];
+        }
     }
 
     /// @dev Vault, then the EOA's setup: mint, approvals, pool init, background liquidity, first deposit.
@@ -235,6 +252,8 @@ contract Deploy7702 is Script {
         require(sqrtP == TickMath.getSqrtPriceAtTick(0), "pool not initialised");
         require(NetVault(p.vault).balanceOf(p.eoa) > 0, "no vault shares");
         require(NetVault(p.vault).curator() == p.eoa, "curator");
+        require(address(NetVault(p.vault).accountant()) == p.accountant, "accountant address");
+        require(p.accountant.code.length > 0, "no accountant code");
         vm.recordLogs();
         console.log("gas smoke    ", _exec(p.eoa, smoke));
         Vm.Log[] memory logs = vm.getRecordedLogs();
@@ -265,6 +284,7 @@ contract Deploy7702 is Script {
         console.log("lpRouter     ", p.lpRouter);
         console.log("swapRouter   ", p.swapRouter);
         console.log("NetVault     ", p.vault);
+        console.log("NetAccountant", p.accountant);
         console.log("poolId");
         console.logBytes32(PoolId.unwrap(p.key.toId()));
     }

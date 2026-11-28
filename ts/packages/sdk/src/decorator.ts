@@ -13,12 +13,9 @@ export function netActions() {
     getPhiG: ((p) => hook.getPhiG(client, p)) as Bind<typeof hook.getPhiG>,
     getCloseState: ((p) => hook.getCloseState(client, p)) as Bind<typeof hook.getCloseState>,
     getGrowth: ((p) => hook.getGrowth(client, p)) as Bind<typeof hook.getGrowth>,
-    getAccount: ((p) => hook.getAccount(client, p)) as Bind<typeof hook.getAccount>,
     isRegistered: ((p) => hook.isRegistered(client, p)) as Bind<typeof hook.isRegistered>,
-    getPositionPendingNet: ((p) => hook.getPositionPendingNet(client, p)) as Bind<
-      typeof hook.getPositionPendingNet
-    >,
     getVault: ((p) => vault.getVault(client, p)) as Bind<typeof vault.getVault>,
+    getAccountant: ((p) => vault.getAccountant(client, p)) as Bind<typeof vault.getAccountant>,
     getLp: ((p) => vault.getLp(client, p)) as Bind<typeof vault.getLp>,
     getPendingTotals: ((p) => vault.getPendingTotals(client, p)) as Bind<typeof vault.getPendingTotals>,
     getPendingNet: ((p) => vault.getPendingNet(client, p)) as Bind<typeof vault.getPendingNet>,
@@ -37,6 +34,7 @@ export function netWalletActions() {
   return (client: WalletClient) => ({
     deposit: ((p) => writes.deposit(client, p)) as BindW<typeof writes.deposit>,
     withdraw: ((p) => writes.withdraw(client, p)) as BindW<typeof writes.withdraw>,
+    emergencyWithdraw: ((p) => writes.emergencyWithdraw(client, p)) as BindW<typeof writes.emergencyWithdraw>,
     rebalance: ((p) => writes.rebalance(client, p)) as BindW<typeof writes.rebalance>,
     mint: ((p) => writes.mint(client, p)) as BindW<typeof writes.mint>,
   })

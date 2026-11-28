@@ -2,7 +2,15 @@
 
 Uniswap v4 hook that meters realised LVR per range, so a curator's performance fee can be charged on
 fees − LVR above a full-range benchmark. The hook is a meter only (no accounts, no fee, no return delta);
-`NetVault` books the fee per LP from the hook's views. Design: `docs/net-v2-spec.md`.
+`NetVault` holds the shares and the v4 position, and its `NetAccountant` books the fee per LP from the
+hook's views. Design: `docs/net-v2-spec.md`.
+
+## Architecture
+| Contract | Role |
+|---|---|
+| `NetHook` | Public LVR meter: per-pool and per-tick state, benchmark index Φ_G, range registration. No per-LP state, no fee, no return delta. |
+| `NetVault` | Non-transferable shares, one v4 position (unlock callback), per-share curator indices (`_sync`), curator rebalance with its cost cap, drift guard, `emergencyWithdraw`, fee split and payout, all vault events. |
+| `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, HWM carry), the exit-fee rule including the emergency worse-of, and the LP views `getLp`, `pendingTotals`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit` and `onWithdraw` are vault-only (#32). |
 
 ## Status
 | Phase | Scope (spec §) | State |
@@ -14,7 +22,9 @@ fees − LVR above a full-range benchmark. The hook is a meter only (no accounts
 | 3c | Invariant run (4.10, 4.8) | done (same branch) |
 | 3d | Unichain Sepolia deploy | deployed 2026-11-21 (see Deployments) |
 | 3e | Demo | todo |
-| #17 | Meter-only hook: per-position accounts, exit fee, ERC6909 payout and the return-delta permission removed | done, tested (needs a redeploy, #18) |
+| #17 | Meter-only hook: per-position accounts, exit fee, ERC6909 payout and the return-delta permission removed | done, tested |
+| #18 | Redeploy of the meter-only hook and the capped vault (#23, #24); SDK and CLI updated | addresses mined and dry-run on a fork; broadcast pending (see Deployments) |
+| #32 | Per-LP accounting split from `NetVault` into `NetAccountant` (EIP-170 headroom), pure move | done, tested; part of the pending #18 broadcast |
 | ts | TypeScript SDK and `net` CLI (viem, ox, incur), see `ts/README.md` | done (branches `feat/ts-1-scaffold` to `feat/ts-5-docs`) |
 
 ## Run
@@ -25,6 +35,7 @@ forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org         
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org \
   --broadcast --browser --sender <wallet address> --slow                         # browser wallet
 script/deploy7702.sh [keystore account]   # current deployment: keystore EOA, 7702-batched, resumable
+script/smoke7702.sh [keystore account]    # vault smoke: deposit, swap noise, rebalance, withdraw with a curator fee (~1 h 50 min)
 ```
 With `--browser` forge serves a signing page on localhost:9545 and asks the wallet to confirm each of the
 17 transactions in order (`--slow` waits for each receipt). `--sender` must be the connected wallet, so
@@ -35,30 +46,62 @@ pool with background liquidity and a `NetVault` (broadcaster = curator) with a f
 (default 1e15).
 
 ## Deployments
-Unichain Sepolia (chain 1301), 2026-11-23, `script/deploy7702.sh` (`script/Deploy7702.s.sol`), curator /
-deployer `0x7b8D2fFc2d9eAe55142Ac2c8b71845Ae4de0604c`, an EOA delegated with EIP-7702 to `BatchExecutor`
-`0x4843FeAaB1a828Bf2FdDc09DeE008FF982512b6a`. Every contract is created through the CREATE2 factory, in 3
-transactions (executor, delegation + deploys, setup); deploy block 68496985. This deployment is the
-phase-2 hook (per-position accounts, `ExitFeeCharged`, return-delta address bits); the meter-only hook has
-different permission bits, so it needs a new address (#18). The
-2026-11-21 deployment (hook `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81`, old `ExitFee` event) is superseded.
+Unichain Sepolia (chain 1301), meter-only hook (#18), `script/deploy7702.sh` (`script/Deploy7702.s.sol`),
+curator / deployer `0x7b8D2fFc2d9eAe55142Ac2c8b71845Ae4de0604c`, an EOA delegated with EIP-7702 to
+`BatchExecutor` `0x4843FeAaB1a828Bf2FdDc09DeE008FF982512b6a`. Every contract is created through the CREATE2
+factory with EOA-scoped salts, so the addresses below are fixed before the broadcast. The hook's permission
+bits are `0x…1F80` (no `afterRemoveLiquidityReturnDelta`), so it has a new mined address. The mock tokens
+and test routers do not depend on the hook and are reused from the 2026-11-23 deployment; batch A deploys
+only the hook, batch B the vault (which creates its `NetAccountant`), the pool and the first deposit (1e20
+of each token).
+
+> Broadcast 2026-11-28 on Unichain Sepolia: batch A (hook, tokens, routers) `0x7179bf556759aca62baad01fa7e65fddc216c1512ff9e411e3ef0084acc1e81e` block 68946994; batch B (vault, pool, liquidity, deposit) `0x4e9a1393c408d7314d93b4ffe91e829676468e57ad2eb7a66beb02d802ea676f` block 68947006; registered add + remove smoke `0xa7b50f032f84943a0d736f26f2a290e191abb2ab0059c72d0c4a372c0bd7d620`.
 
 | Contract | Address |
 |---|---|
 | PoolManager (Uniswap) | `0x00B036B58a818B1BC34d502D3fE730Db729e62AC` |
 | V4Quoter (Uniswap) | `0x56dcd40a3f2d466f48e7f48bdbe5cc9b92ae4472` |
 | StateView (Uniswap) | `0xc199f1072a74d4e905aba1a84d9a45e2546b6222` |
-| NetHook (`minRegisterLiquidity` 1e15) | `0x196cC4B275F7D9778C504C5c815C1Da3aC231F81` |
+| NetHook (meter-only, `minRegisterLiquidity` 1e15) | `0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80` |
 | token0 (NTB, mock) | `0x12546E8fAc640881f5E1bA783Dc0f46b69541D76` |
 | token1 (NTA, mock) | `0xFaAfD49aDE444981A23052b428e14fFe3e986328` |
 | PoolModifyLiquidityTest | `0x4B19b8933D13710F36E058b656862776a450186B` |
 | PoolSwapTest | `0x7d7AC71d302c291C1b9c64f6156Ef87560911375` |
-| NetVault (±2000 ticks, PERF 20%) | `0x76057C0a2D75c43B5e1Ee1A9B08e685126C593cF` |
+| NetVault (±2000 ticks, PERF 20%, `MAX_REBAL_COST_BPS` 50, `MAX_DRIFT_BPS` 50) | `0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e` |
+| NetAccountant (created by the vault, CREATE nonce 1) | `0xFa77CD3f5077F9836C6fd3159B277eeb61166B3C` |
 
-Pool: 5bp, tick spacing 10, id `0x178c7ee7946ac68474d70342eeb592aa8b9d09c3e668c059c1356dbf04f64c02`,
-background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each token) is registered with the meter.
+Pool: 5bp, tick spacing 10, id `0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30`,
+background liquidity 1e21 on ±60000; the vault's first deposit is registered with the meter.
+
+First sponsored UI userOps (2026-11-28, `pnpm ui`). These are ERC-4337 v0.7 userOps from the demo EOA
+`0x13e7739f3826f71eb723daea7f6538f7d160aacd`, delegated by 7702 to Kernel v3.3. The ZeroDev paymaster
+`0x777777777777aec03fd955926dbf81597e66834c` paid the gas, and every userOp has `success` = true.
+
+| Action | Block | txHash | userOpHash |
+|---|---|---|---|
+| Faucet (type-4 tx carrying the 7702 authorization) | 68994980 | `0xb26dd3eb31eee6998a336696d7e6a96ae53dae53b38b906d0a79840c7194623c` | `0x8fac80b5498449e421c0b485b2fccc77fa53007cd06c77c714243415961c4e4f` |
+| Deposit | 68995033 | `0x61824b9a917785f87a86ef295cd0151a5eaffe0aca4db3ae22a2ce028e3a2f06` | `0x4e5e68572a5c2efddd8152ddc73ef1c02084c09e871c20edd068270915390cc6` |
+| Swap | 68995052 | `0x3642543d02f72e3449fb5d991ea457b44613df99b1d9ccd3437c28e5ae9ea146` | `0x8b2bbfccfdd07c51a027db57e5ec22f956efab76d68aa5b5ce8f8a4420edf70a` |
+| Withdraw (partial) | 68995095 | `0xe55cbfe305f8d346a6a58753eab7d1da8937516ad8a44a67e65c70b2e895c648` | `0xd0b8e8b790488827255073f078e718f83faa4d4fee1bf39556f7a165fe61879d` |
+
+The withdraw came 62 s after the deposit, which is under `minHold`, so the exit fee followed the short-hold rule:
+expected LVR stands in for realised LVR, and the fees earned are kept. The swap in between earned fees, so the
+excess was positive. `ExitFee` reports fee0 1.51e14, fee1 1.48e14, excess 3.36e15 (whole account), hodlPnl 3.71e15.
+
+Superseded (other ABIs; kept in the SDK's `superseded` list for old events only):
+- 2026-11-23, deploy block 68496985: phase-2 hook `0x196cC4B275F7D9778C504C5c815C1Da3aC231F81` (per-position
+  accounts, `ExitFeeCharged`, return-delta bit), vault `0x76057C0a2D75c43B5e1Ee1A9B08e685126C593cF`, pool
+  `0x178c7ee7946ac68474d70342eeb592aa8b9d09c3e668c059c1356dbf04f64c02`.
+- 2026-11-21: hook `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81`, vault `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197`
+  (old `ExitFee` event).
 
 ## Tests
+- `NetAccountant.t.sol` (#32): a fixed scenario (two LPs, a top-up after MIN_HOLD, a rebalance with a swap,
+  a guarded partial exit, an emergency exit at +2% drift, a full exit) gives the same shares, ℓ_f, cost,
+  tokens out, curator fees and `ExitFee` values as the vault before the split, hard-coded to the wei. The
+  accountant sits at `computeCreateAddress(vault, 1)` and is wired to the vault, hook, pool and PERF. Its
+  mutators revert `NotVault` for any other caller. The vault, invariant and reference-model tests read the
+  LP views from `vault.accountant()` with unchanged tolerances.
 - `LvrMath.t.sol`: increment vs a Python big-int + 80-digit Decimal oracle (`script/ref/lvr_ref.py`) via ffi;
   never below exact, within 1e-9; extremes don't overflow; floorDiv/floorTick.
 - `NetMath.t.sol`: Φ_G fee increment rounds up and saturates instead of reverting; exit stub vs an 80-digit
@@ -125,11 +168,22 @@ background liquidity 1e21 on ±60000; the vault's first deposit (1e20 of each to
 | beforeSwap, window close, steady state | 54,963 (once per 10 min per pool; phase 1: 35,405, +Φ_G: 2 `extsload` + 3 SSTOREs) |
 | beforeSwap, very first window close of a pool | 126,590 (one-time: storage goes from zero to nonzero) |
 
-Vault, whole transaction (test gas report, includes the PoolManager and hook frames): deposit ≈ 627k,
-withdraw ≈ 427k, emergencyWithdraw ≈ 557k (two fee evaluations), rebalance ≈ 661k (median; the test mix
-changed in #17 and #24). Runtime sizes (`forge build --sizes`): NetHook 14,310 B (22,583 B before #17
-removed the accounts), NetVault 24,374 B, 202 B under EIP-170 (23,646 B before #24, 23,442 B before #23,
-22,981 B before #22).
+Vault, whole transaction (includes the PoolManager, hook and accountant frames). Fixed scenario in
+`test/NetAccountant.t.sol`, before → after the #32 split: top-up deposit 722,463 → 726,931 (+0.6%), partial
+withdraw 574,585 → 580,524 (+1.0%), rebalance 667,577 → 667,499, emergencyWithdraw (full exit, two fee
+evaluations) 417,145 → 419,267 (+0.5%). Test gas report medians (fuzzed mix, so only roughly comparable):
+deposit 626,739 → 631,520, withdraw 431,655 → 440,782, emergencyWithdraw 479,534 → 484,635, rebalance
+676,160 → 687,094.
+
+Sizes (`forge build --sizes`, runtime / initcode; EIP-170 limit 24,576 B, EIP-3860 initcode limit 49,152 B):
+| Contract | Before #32 | After #32 |
+|---|---|---|
+| NetHook | 14,310 / 15,068 | 14,310 / 15,068 |
+| NetVault | 24,374 / 26,563 (202 B headroom) | 16,263 / 32,430 (8,313 B headroom; initcode embeds the accountant's) |
+| NetAccountant | n/a | 13,460 / 13,960 |
+
+Earlier NetVault runtimes: 23,646 B before #24, 23,442 B before #23, 22,981 B before #22. NetHook was
+22,583 B before #17 removed the accounts.
 
 ## Deviations from the spec
 - `afterInitialize` seeds `cum` with the initial tick from the window start. The spec's `cum = 0` would drag

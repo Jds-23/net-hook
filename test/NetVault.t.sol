@@ -18,6 +18,7 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 import {NetRef} from "./utils/NetRef.sol";
 
@@ -219,7 +220,7 @@ contract NetVaultTest is Test, Deployers {
 
     /// @dev The vault books what the reference model books for ALICE.
     function _assertTwin(uint256 tol) internal view {
-        (int256 vc, int256 vf) = vault.pendingNet(ALICE);
+        (int256 vc, int256 vf) = vault.accountant().pendingNet(ALICE);
         (int256 rc, int256 rf) = refA.net(_ctx());
         assertApproxEqAbs(vc, rc, tol, "netC vault == reference");
         assertApproxEqAbs(vf, rf, tol, "netF vault == reference");
@@ -227,12 +228,12 @@ contract NetVaultTest is Test, Deployers {
 
     function test_account_opensOnDeposit() public {
         _deposit(ALICE, 1e20, 1e20);
-        NetVault.Lp memory p = vault.getLp(ALICE);
+        NetAccountant.Lp memory p = vault.accountant().getLp(ALICE);
         assertEq(p.entryTs, block.timestamp);
         assertGt(p.lF, 0);
         assertGt(p.x0Dep, 0);
         assertGt(p.y0Dep, 0);
-        (int256 c, int256 f) = vault.pendingNet(ALICE);
+        (int256 c, int256 f) = vault.accountant().pendingNet(ALICE);
         assertEq(c, 0);
         assertEq(f, 0);
     }
@@ -252,7 +253,7 @@ contract NetVaultTest is Test, Deployers {
         _step(W, -5e19);
         _step(W, 0);
         _step(1, 0);
-        (int256 vc,) = vault.pendingNet(ALICE);
+        (int256 vc,) = vault.accountant().pendingNet(ALICE);
         assertTrue(vc != 0);
         _assertTwin(4);
     }
@@ -306,7 +307,7 @@ contract NetVaultTest is Test, Deployers {
         (uint256 lp, uint256 f) = _exit(ALICE, sh);
         assertEq(f, 0);
         assertGt(lp, 0);
-        assertEq(vault.getLp(ALICE).entryTs, 0, "account closed");
+        assertEq(vault.accountant().getLp(ALICE).entryTs, 0, "account closed");
     }
 
     function test_exit_neverInRange_paysZero() public {
@@ -336,7 +337,7 @@ contract NetVaultTest is Test, Deployers {
         _step(W, 0);
         _step(1, 0);
         uint256 sh = vault.balanceOf(ALICE);
-        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, sh);
+        (uint256 want, int256 excess, int256 h) = vault.accountant().previewExitFee(ALICE, sh);
         assertGt(excess, 0, "beats benchmark");
         assertGt(h, 0, "beats HODL");
         assertGt(want, 0);
@@ -357,7 +358,7 @@ contract NetVaultTest is Test, Deployers {
         _step(5, -6e20); // big move up, held
         _step(3 * W, 0);
         _step(1, 0);
-        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, sh);
+        (uint256 want, int256 excess, int256 h) = vault.accountant().previewExitFee(ALICE, sh);
         assertEq(want, 0);
         assertTrue(excess <= 0 || h <= 0);
         (, uint256 fee) = _exit(ALICE, sh);
@@ -374,7 +375,7 @@ contract NetVaultTest is Test, Deployers {
         (, uint256 full) = _exit(ALICE, sh);
         vm.revertToState(snap);
         (, uint256 half1) = _exit(ALICE, sh / 2);
-        assertGt(vault.getLp(ALICE).entryTs, 0, "account kept");
+        assertGt(vault.accountant().getLp(ALICE).entryTs, 0, "account kept");
         (, uint256 half2) = _exit(ALICE, vault.balanceOf(ALICE));
         assertGt(full, 0);
         assertApproxEqRel(half1 + half2, full, 1e12, "partial == full");
@@ -393,8 +394,8 @@ contract NetVaultTest is Test, Deployers {
         _step(5, -8e19); // a move both hold through
         _step(2 * W, 0);
         _step(1, 0);
-        (uint256 wantA,, int256 hA) = vault.previewExitFee(ALICE, sa);
-        (uint256 wantB,, int256 hB) = vault.previewExitFee(BOB, sb);
+        (uint256 wantA,, int256 hA) = vault.accountant().previewExitFee(ALICE, sa);
+        (uint256 wantB,, int256 hB) = vault.accountant().previewExitFee(BOB, sb);
         assertGt(hA, hB, "ALICE's H includes her earlier fees");
         assertLe(hB, 0, "BOB lost vs HODL");
         assertEq(wantB, 0);
@@ -425,7 +426,7 @@ contract NetVaultTest is Test, Deployers {
         address who = seed % 2 == 0 ? ALICE : BOB;
         uint256 sh = vault.balanceOf(who);
         uint256 shares = bound(frac, 1, sh);
-        (uint256 want,, int256 h) = vault.previewExitFee(who, shares);
+        (uint256 want,, int256 h) = vault.accountant().previewExitFee(who, shares);
         (uint256 lp, uint256 fee) = _exit(who, shares);
         assertLe(fee, want);
         if (want > 0) assertApproxEqAbs(fee, want, 3);
@@ -462,8 +463,8 @@ contract NetVaultTest is Test, Deployers {
         _noise(5, 60);
         _step(W, 0);
         _step(1, 0);
-        uint128 lF = vault.getLp(ALICE).lF;
-        NetVault.Totals memory t0 = vault.pendingTotals(ALICE);
+        uint128 lF = vault.accountant().getLp(ALICE).lF;
+        NetAccountant.Totals memory t0 = vault.accountant().pendingTotals(ALICE);
         uint256 cost = _rebalance(-1000, 1400, true, -2e19); // sell 2e19 token0
         assertGt(cost, 0, "swap fee + impact cost at P-hat");
         assertLt(cost, 2e19 / 20, "bounded: fee + impact on the remaining depth");
@@ -473,9 +474,9 @@ contract NetVaultTest is Test, Deployers {
         assertEq(vault.tickLower(), -1000);
         assertEq(vault.tickUpper(), 1400);
         assertGt(vault.liquidity(), 0);
-        NetVault.Totals memory t1 = vault.pendingTotals(ALICE);
+        NetAccountant.Totals memory t1 = vault.accountant().pendingTotals(ALICE);
         assertApproxEqAbs(t1.costC, t0.costC + cost, 2, "cost booked to the LP");
-        assertEq(vault.getLp(ALICE).lF, lF, "benchmark not resized");
+        assertEq(vault.accountant().getLp(ALICE).lF, lF, "benchmark not resized");
         assertGe(t1.feeF, t0.feeF, "benchmark earns the swap's fees too");
         // Withdraw still works on the new range (once the live price, moved by the swap, is back at P̂).
         _align();
@@ -525,10 +526,28 @@ contract NetVaultTest is Test, Deployers {
     // ---------------------------------------------------------------- #23: rebalance cost cap
 
     /// @dev Swap the vault's runtime for one built with cap `bps` (the cap is an immutable; storage stays).
+    ///      The new runtime's `accountant` immutable is pointed back at the vault's own accountant (#32).
     function _setCap(uint16 bps) internal {
+        address acc = address(vault.accountant());
         NetVault tmp = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps, DRIFT_BPS);
-        vm.etch(address(vault), address(tmp).code);
+        bytes memory code = address(tmp).code;
+        bytes20 from = bytes20(address(tmp.accountant()));
+        uint256 hits;
+        for (uint256 i; i + 20 <= code.length; i++) {
+            bytes20 w;
+            assembly {
+                w := mload(add(add(code, 32), i))
+            }
+            if (w != from) continue;
+            for (uint256 j; j < 20; j++) {
+                code[i + j] = bytes20(acc)[j];
+            }
+            hits++;
+        }
+        assertGt(hits, 0, "accountant immutable patched");
+        vm.etch(address(vault), code);
         assertEq(vault.MAX_REBAL_COST_BPS(), bps);
+        assertEq(address(vault.accountant()), acc);
     }
 
     /// @dev Rebalance to [lo, hi) selling `amt` token0; on a cap revert return the error's (cost, value).
@@ -594,14 +613,14 @@ contract NetVaultTest is Test, Deployers {
         assertEq(value2, value);
 
         _setCap(uint16(b));
-        NetVault.Totals memory a0 = vault.pendingTotals(ALICE);
-        NetVault.Totals memory b0 = vault.pendingTotals(BOB);
+        NetAccountant.Totals memory a0 = vault.accountant().pendingTotals(ALICE);
+        NetAccountant.Totals memory b0 = vault.accountant().pendingTotals(BOB);
         (bool ok3, uint256 cost3,) = _tryRebalance(-1000, 1400, -2e19);
         assertTrue(ok3, "passes at the boundary");
         assertEq(cost3, cost, "same swap");
         assertEq(vault.tickLower(), -1000);
-        NetVault.Totals memory a1 = vault.pendingTotals(ALICE);
-        NetVault.Totals memory b1 = vault.pendingTotals(BOB);
+        NetAccountant.Totals memory a1 = vault.accountant().pendingTotals(ALICE);
+        NetAccountant.Totals memory b1 = vault.accountant().pendingTotals(BOB);
         assertApproxEqAbs(a1.costC + b1.costC - a0.costC - b0.costC, cost, 2, "cost booked to net_c");
         assertApproxEqAbs(
             a1.costC - a0.costC, cost * vault.balanceOf(ALICE) / vault.totalSupply(), 2, "pro rata by shares"
@@ -621,15 +640,15 @@ contract NetVaultTest is Test, Deployers {
         assertGt(cost * 10_000, value * REBAL_BPS, "above 50 bp");
         assertEq(vault.positionKey(), pk, "range unchanged");
         assertEq(vault.liquidity(), l);
-        assertEq(vault.pendingTotals(ALICE).costC, 0, "nothing booked");
+        assertEq(vault.accountant().pendingTotals(ALICE).costC, 0, "nothing booked");
     }
 
     // ---------------------------------------------------------------- #22: HWM carry (top-up, partial exit)
 
     /// @dev E' = excess − hwmCarry of `who`'s whole account, as an exit now would book it.
     function _ePrime(address who) internal view returns (int256) {
-        (, int256 excess,) = vault.previewExitFee(who, vault.balanceOf(who));
-        return excess - int256(vault.getLp(who).hwmCarry);
+        (, int256 excess,) = vault.accountant().previewExitFee(who, vault.balanceOf(who));
+        return excess - int256(vault.accountant().getLp(who).hwmCarry);
     }
 
     /// @dev Withdraw `shares` of ALICE in the vault and the same fraction in the reference model.
@@ -640,7 +659,7 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function _assertCarry(uint256 tol) internal view {
-        assertApproxEqAbs(vault.getLp(ALICE).hwmCarry, refA.hwmCarry, tol, "carry vault == reference");
+        assertApproxEqAbs(vault.accountant().getLp(ALICE).hwmCarry, refA.hwmCarry, tol, "carry vault == reference");
     }
 
     /// @dev A loss move that stays in range (≈ tick 480): LVR and IL, then settles. `_recover` wins it back.
@@ -659,18 +678,18 @@ contract NetVaultTest is Test, Deployers {
         _noise(40, 60);
         _step(W, 0);
         _step(1, 0);
-        (int256 netC, int256 netF) = vault.pendingNet(ALICE);
+        (int256 netC, int256 netF) = vault.accountant().pendingNet(ALICE);
         assertGt(netF, 0, "benchmark earned");
         int256 e0 = _ePrime(ALICE);
-        assertEq(vault.getLp(ALICE).hwmCarry, 0);
+        assertEq(vault.accountant().getLp(ALICE).hwmCarry, 0);
 
         _twin(2e20); // top-up, same block
-        NetVault.Lp memory p = vault.getLp(ALICE);
+        NetAccountant.Lp memory p = vault.accountant().getLp(ALICE);
         assertGt(p.hwmCarry, 0, "hurdle crystallised");
         assertEq(p.accFeeF, 0);
         assertEq(p.accLvrF, 0);
         _assertCarry(4);
-        (int256 netC1,) = vault.pendingNet(ALICE);
+        (int256 netC1,) = vault.accountant().pendingNet(ALICE);
         assertApproxEqAbs(netC1, netC, uint256(netC > 0 ? netC : -netC) / 10 + 1e12, "curator side stays cumulative");
         assertLe(_ePrime(ALICE), e0 + 4, "a top-up never forgives");
 
@@ -679,7 +698,7 @@ contract NetVaultTest is Test, Deployers {
         _step(1, 0);
         _assertTwin(8);
         uint256 sh = vault.balanceOf(ALICE);
-        (uint256 want,,) = vault.previewExitFee(ALICE, sh);
+        (uint256 want,,) = vault.accountant().previewExitFee(ALICE, sh);
         (uint256 refFee,,) = refA.exitFee(_ctx(), refA.l);
         assertApproxEqAbs(want, refFee, 16, "fee vault == reference");
     }
@@ -692,7 +711,7 @@ contract NetVaultTest is Test, Deployers {
         _step(1, 0);
         _align();
         _twin(1e20);
-        assertEq(vault.getLp(ALICE).hwmCarry, 0);
+        assertEq(vault.accountant().getLp(ALICE).hwmCarry, 0);
         _assertCarry(0);
         _step(1, 0);
         _assertTwin(8);
@@ -714,7 +733,7 @@ contract NetVaultTest is Test, Deployers {
 
         _deposit(ALICE, 2e20, 2e20);
         assertLe(_ePrime(ALICE), e0, "deficit kept at the merge");
-        (uint256 feeNow,,) = vault.previewExitFee(ALICE, vault.balanceOf(ALICE));
+        (uint256 feeNow,,) = vault.accountant().previewExitFee(ALICE, vault.balanceOf(ALICE));
         assertEq(feeNow, 0, "no fee at a top-up");
         uint256 sb = _deposit(BOB, 2e20, 2e20);
         _recover(rounds);
@@ -760,13 +779,13 @@ contract NetVaultTest is Test, Deployers {
         _deposit(BOB, 1e20, 1e20);
         _loss();
         assertLt(_ePrime(ALICE), 0, "under water");
-        uint256 carryBefore = vault.getLp(ALICE).hwmCarry;
+        uint256 carryBefore = vault.accountant().getLp(ALICE).hwmCarry;
         assertGt(carryBefore, 0);
         uint256 sa = vault.balanceOf(ALICE);
         (, uint256 fee1) = _exit(ALICE, sa * 2 / 5);
         assertEq(fee1, 0, "under water: no fee");
         uint256 saRem = vault.balanceOf(ALICE);
-        assertEq(vault.getLp(ALICE).hwmCarry, (carryBefore * saRem + sa - 1) / sa, "carry scaled, rounded up");
+        assertEq(vault.accountant().getLp(ALICE).hwmCarry, (carryBefore * saRem + sa - 1) / sa, "carry scaled, rounded up");
         _recover(120);
         uint256 sb = vault.balanceOf(BOB);
         (, uint256 feeA) = _exit(ALICE, saRem);
@@ -808,12 +827,12 @@ contract NetVaultTest is Test, Deployers {
         _assertCarry(1e9);
         uint256 sh = vault.balanceOf(ALICE);
         uint256 part = bound(seed >> 40, 1, sh);
-        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, part);
+        (uint256 want, int256 excess, int256 h) = vault.accountant().previewExitFee(ALICE, part);
         (uint256 refFee, int256 refExcess, int256 refH) = refA.exitFee(_ctx(), uint128(uint256(refA.l) * part / sh));
         assertApproxEqAbs(excess, refExcess, 1e9, "excess");
         // H differs by design: the vault marks its collected (idle) token0 fees at today's P̂, the reference
         // at the P̂ of each collection. Compare the fee where E' binds on both sides.
-        int256 eP = excess - int256(vault.getLp(ALICE).hwmCarry);
+        int256 eP = excess - int256(vault.accountant().getLp(ALICE).hwmCarry);
         if (eP + 1e9 < (h < refH ? h : refH)) assertApproxEqAbs(want, refFee, 1e9, "fee");
         uint256 fee = _twinExit(part);
         assertLe(fee, want, "fee <= rule");
@@ -933,7 +952,7 @@ contract NetVaultTest is Test, Deployers {
         // At P̂ the two exits are the same.
         uint256 snap = vm.snapshotState();
         _moveTo(_sHat());
-        (uint256 want,,) = vault.previewExitFee(ALICE, sh);
+        (uint256 want,,) = vault.accountant().previewExitFee(ALICE, sh);
         assertGt(want, 0, "a winning hold");
         uint256[4] memory a = _exitPaid(sh, false);
         vm.revertToState(snap);
@@ -951,7 +970,7 @@ contract NetVaultTest is Test, Deployers {
             _moveTo(TickMath.getSqrtPriceAtTick(k == 0 ? t + 200 : t - 200));
             vm.expectRevert(NetVault.Drift.selector);
             _withdraw(ALICE, sh);
-            (want,,) = vault.previewExitFee(ALICE, sh);
+            (want,,) = vault.accountant().previewExitFee(ALICE, sh);
             b = _exitPaid(sh, true);
             assertGt(b[0] + b[1], 0, "LP gets out");
             assertEq(vault.balanceOf(ALICE), 0);
@@ -973,9 +992,9 @@ contract NetVaultTest is Test, Deployers {
         _step(W, 0);
         _step(1, 0);
         uint256 sh = vault.balanceOf(ALICE);
-        (uint256 want, int256 excess, int256 h) = vault.previewExitFee(ALICE, sh);
+        (uint256 want, int256 excess, int256 h) = vault.accountant().previewExitFee(ALICE, sh);
         assertGt(want, 0);
-        assertLt(h, excess - int256(vault.getLp(ALICE).hwmCarry), "H binds at P-hat");
+        assertLt(h, excess - int256(vault.accountant().getLp(ALICE).hwmCarry), "H binds at P-hat");
         _moveTo(TickMath.getSqrtPriceAtTick(0)); // live back at the entry price
         vm.expectRevert(NetVault.Drift.selector);
         _withdraw(ALICE, sh);

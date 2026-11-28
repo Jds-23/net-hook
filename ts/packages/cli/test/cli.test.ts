@@ -1,9 +1,12 @@
+import { getDeployment } from '@net-hook/sdk'
 import { privateKeyToAccount } from 'viem/accounts'
+import { unichainSepolia } from 'viem/chains'
 import { expect, test } from 'vitest'
 import cli from '../src/index.ts'
 import { FORK_PORT } from './setup.ts'
 
 const env = { PRIVATE_KEY: '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d' }
+const d = getDeployment(unichainSepolia.id)
 const LP = privateKeyToAccount(env.PRIVATE_KEY as `0x${string}`).address
 
 async function net(...argv: string[]) {
@@ -45,4 +48,16 @@ test('rebalance parses negative ticks and refuses a non-curator', async () => {
   const r = await net('rebalance', '--lo', '-1000', '--hi', '1000')
   expect(r.code).not.toBe(0)
   expect(JSON.stringify(r.out)).toMatch(/not the vault curator/)
+})
+
+test('status shows the caps; emergency-withdraw --all exits', async () => {
+  const s = await net('status')
+  expect([s.out.maxRebalCostBps, s.out.maxDriftBps]).toEqual([50, 50])
+  expect(s.out.accountant).toBe(d.accountant)
+
+  expect((await net('faucet', '20')).code).toBe(0)
+  expect((await net('deposit', '5', '5')).out.status).toBe('success')
+  const w = await net('emergency-withdraw', '--all')
+  expect(w.out.status).toBe('success')
+  expect((await net('lp', LP)).out.shares).toBe('0')
 })

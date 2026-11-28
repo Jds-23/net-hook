@@ -23,7 +23,13 @@ test('history has the deploy-time deposit and a new LP deposit', async () => {
   })
   const { blockNumber } = await client.waitForTransactionReceipt({ hash })
 
-  const mine = await client.getHistory({ vault: d.vault, lp: lp.account.address, fromBlock: blockNumber })
+  // toBlock: viem caches getBlockNumber for a few seconds, so the head it reads can predate the deposit.
+  const mine = await client.getHistory({
+    vault: d.vault,
+    lp: lp.account.address,
+    fromBlock: blockNumber,
+    toBlock: blockNumber,
+  })
   expect(mine).toHaveLength(1)
   expect(mine[0]?.eventName).toBe('Deposited')
   expect(mine[0]?.transactionHash).toBe(hash)

@@ -45,8 +45,11 @@ export function registerReads(cli: NetCli) {
     description: 'Vault range, curator, liquidity and value (token1)',
     output: z.object({
       vault: z.string(),
+      accountant: z.string(),
       curator: z.string(),
       perfBps: z.number(),
+      maxRebalCostBps: z.number(),
+      maxDriftBps: z.number(),
       tickLower: z.number(),
       tickUpper: z.number(),
       liquidity: z.string(),
@@ -60,8 +63,11 @@ export function registerReads(cli: NetCli) {
       const v = await client.getVault({ vault: addrs.vault })
       return {
         vault: addrs.vault,
+        accountant: v.accountant,
         curator: v.curator,
         perfBps: v.perfBps,
+        maxRebalCostBps: v.maxRebalCostBps,
+        maxDriftBps: v.maxDriftBps,
         tickLower: v.tickLower,
         tickUpper: v.tickUpper,
         liquidity: big(v.liquidity),
