@@ -15,7 +15,7 @@ RPC="${RPC_URL:-https://sepolia.unichain.org}"
 ROUNDS="${ROUNDS:-40}"
 EOA="${EOA:-0x7b8D2fFc2d9eAe55142Ac2c8b71845Ae4de0604c}"
 HOOK="${HOOK:-0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80}"
-VAULT="${VAULT:-0x64390Af2eE998E3A08BFE3e762A98a0a0dbea339}"
+VAULT="${VAULT:-0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e}"
 T0=0x12546E8fAc640881f5E1bA783Dc0f46b69541D76
 T1=0xFaAfD49aDE444981A23052b428e14fFe3e986328
 LP_ROUTER=0x4B19b8933D13710F36E058b656862776a450186B
@@ -42,6 +42,8 @@ else
   SIGN=(--account "$ACCOUNT")
   wait_s() { sleep "$1"; }
 fi
+
+[[ $(cast codesize "$VAULT" --rpc-url "$RPC") -gt 0 ]] || { echo "no code at VAULT $VAULT"; exit 1; }
 
 send() { # send <label> <to> <sig|calldata> [args...]
   local label=$1; shift

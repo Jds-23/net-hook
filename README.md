@@ -55,10 +55,7 @@ and test routers do not depend on the hook and are reused from the 2026-11-23 de
 only the hook, batch B the vault (which creates its `NetAccountant`), the pool and the first deposit (1e20
 of each token).
 
-> **Broadcast pending.** The batches and `script/smoke7702.sh` were replayed on an anvil fork of Unichain
-> Sepolia (block 68944380, with the #32 accountant split), where the SDK and CLI tests pass. Run `script/deploy7702.sh` and then
-> `script/smoke7702.sh` with the `netdeployer` keystore, and set `deployBlock` in
-> `ts/packages/sdk/src/deployments.ts` to the batch B block.
+> Broadcast 2026-11-28 on Unichain Sepolia: batch A (hook, tokens, routers) `0x7179bf556759aca62baad01fa7e65fddc216c1512ff9e411e3ef0084acc1e81e` block 68946994; batch B (vault, pool, liquidity, deposit) `0x4e9a1393c408d7314d93b4ffe91e829676468e57ad2eb7a66beb02d802ea676f` block 68947006; registered add + remove smoke `0xa7b50f032f84943a0d736f26f2a290e191abb2ab0059c72d0c4a372c0bd7d620`.
 
 | Contract | Address |
 |---|---|
@@ -70,8 +67,8 @@ of each token).
 | token1 (NTA, mock) | `0xFaAfD49aDE444981A23052b428e14fFe3e986328` |
 | PoolModifyLiquidityTest | `0x4B19b8933D13710F36E058b656862776a450186B` |
 | PoolSwapTest | `0x7d7AC71d302c291C1b9c64f6156Ef87560911375` |
-| NetVault (±2000 ticks, PERF 20%, `MAX_REBAL_COST_BPS` 50, `MAX_DRIFT_BPS` 50) | `0x64390Af2eE998E3A08BFE3e762A98a0a0dbea339` |
-| NetAccountant (created by the vault, CREATE nonce 1) | `0x9C82F878b0DA97657d3b9A5B188f06def3BF56B2` |
+| NetVault (±2000 ticks, PERF 20%, `MAX_REBAL_COST_BPS` 50, `MAX_DRIFT_BPS` 50) | `0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e` |
+| NetAccountant (created by the vault, CREATE nonce 1) | `0xFa77CD3f5077F9836C6fd3159B277eeb61166B3C` |
 
 Pool: 5bp, tick spacing 10, id `0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30`,
 background liquidity 1e21 on ±60000; the vault's first deposit is registered with the meter.

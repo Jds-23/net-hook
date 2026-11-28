@@ -27,8 +27,8 @@ export const deployments = {
     chainId: unichainSepolia.id,
     poolManager: '0x00B036B58a818B1BC34d502D3fE730Db729e62AC',
     hook: '0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80',
-    vault: '0x64390Af2eE998E3A08BFE3e762A98a0a0dbea339',
-    accountant: '0x9C82F878b0DA97657d3b9A5B188f06def3BF56B2',
+    vault: '0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e',
+    accountant: '0xFa77CD3f5077F9836C6fd3159B277eeb61166B3C',
     token0: '0x12546E8fAc640881f5E1bA783Dc0f46b69541D76',
     token1: '0xFaAfD49aDE444981A23052b428e14fFe3e986328',
     poolId: '0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30',
@@ -38,7 +38,7 @@ export const deployments = {
     quoter: '0x56dcd40a3f2d466f48e7f48bdbe5cc9b92ae4472',
     stateView: '0xc199f1072a74d4e905aba1a84d9a45e2546b6222',
     // Lower bound (chain head when the #18 batches were built); set to the batch B block after the broadcast.
-    deployBlock: 68941007n,
+    deployBlock: 68946994n,
   },
 } as const satisfies Record<number, Deployment>
 
