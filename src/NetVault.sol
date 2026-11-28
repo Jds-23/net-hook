@@ -355,7 +355,8 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     /// @notice Totals since entry (token1) as booked if the LP (already checkpointed) exited `sh` of its
-    ///         shares now, at the meter's last touch. Same rules as NetHook._totals, per LP:
+    ///         shares now, at the meter's last touch. Same rules as the phase-2 hook's per-position
+    ///         totals (spec §2.4–2.6), per LP:
     ///         the LP's part of the range is lEff = L·sh/supply.
     function _totals(Lp memory p, uint256 sh) internal view returns (Totals memory t) {
         Exit memory e = _exitState(p);

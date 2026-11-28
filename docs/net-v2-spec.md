@@ -145,6 +145,8 @@ Costs are EIP-2929/2200. The `slot0` read is warm in both cases, because PoolMan
 
 ## 2. Net v2 design
 
+**Split (epic #14).** `NetHook` is a public meter only: it keeps per-pool and per-tick state (§2.2 down to `TickOut` and the registration bitmap), the benchmark index Φ_G and the views over them. It keeps no per-LP or per-position account, charges no fee and has no return-delta permission, so it cannot move LP funds. All accounting (§2.4 entry and stub booking, §2.5 per-LP account and exit fee, §2.6) lives in `NetVault`, which reads the hook's views. A direct position can register with the meter but is never charged a fee.
+
 ### 2.1 Parameters
 
 | Parameter | Value | Source / reason |
@@ -186,6 +188,7 @@ mapping(int16 => uint256) regBitmap;        // TickBitmap of registered ticks (c
 mapping(int24 => uint32)  regRefs;          // refcount, like liquidityGross
 struct TickOut { uint256 lvrOutsideX128; uint64 secondsOutside; }   // 2 slots per registered tick
 
+// NetVault, not the hook:
 struct Account {               // per LP account (vault-level, never per position)
     uint128 lF;                // benchmark full-range liquidity ℓ_f
     uint256 phiSnapX128;
@@ -274,19 +277,19 @@ stubPerL      = mulDivRoundingUp(max(partialTicks2, rateTicks2) · K_X128, (last
 
 **Unit of account.** P̂ = `lastMeanSqrtPX96² / 2^192`, the last closed window mean rounded up. It is used for token0 valuation, ℓ_f sizing and H. Live `slot0` is never used.
 
-**Benchmark index.** Updated in `_close` and at every LP checkpoint:
+**Benchmark index.** Accrued by the hook in `_close`. Readers add the part not yet accrued with `phiGNow` (the same increment, at the current P̂):
 
 ```
 Φ_G += mulDiv(mulDiv(ΔFG0, s, Q96), s, Q96) [rounded UP] + ΔFG1 − ΔΛ_G      // per unit full-range L, X128
 ```
 Here ΔFG is the change in `feeGrowthGlobal0/1X128` since `fg*LastX128`, and ΔΛ_G is the change in `lvrGrowthGlobalX128`.
 
-**Per LP account** (attribution-gaming §4):
+**Per LP account** (attribution-gaming §4), kept by `NetVault`:
 - **Deposit.** `accruedF += ℓ_f·(Φ_G − Φ_snap)`, then `Φ_snap = Φ_G`, then `ℓ_f += V/(2·√P̂)`, where V is the deposit value at P̂. Also add to `x0Dep`/`y0Dep`.
 - **Withdraw fraction φ.** Accrue as above. Crystallise φ of everything, then scale `ℓ_f`, `accruedF`, `x0Dep`, `y0Dep` and `hwmCarry` by (1 − φ).
 - **Rebalances.** Curator rebalances do not resize ℓ_f. Their swap costs at P̂ are charged to net_c.
 
-**Exit fee** (`afterRemoveLiquidityReturnDelta`). Every product goes through `mulDiv`. Rounding: curator fees round down, benchmark fees round up, LVR and stubs round up.
+**Exit fee** (`NetVault`, on redemption). Every product goes through `mulDiv`. Rounding: curator fees round down, benchmark fees round up, LVR and stubs round up.
 
 ```
 net_c   = L_c·[ΔfeeInside1X128 + ΔfeeInside0X128·P̂  −  ΔlvrInside_c − stubPerL·in_c ] >> 128       // int256
@@ -298,7 +301,7 @@ fee     = (H > H_DUST && E' > 0) ? PERF · min(E', H) : 0
 hwmCarry = E' < 0 ? −E' : 0
 ```
 
-The fee is taken from the withdrawn amounts as a positive hook delta, and is capped at those amounts. In a pooled vault, H and the HWM are tracked **per LP account**, never per position. Per-position ⁺ gives the curator an option worth 1.1× at 50-block rolls (`gaming_crystallise.py`).
+The vault takes the fee in tokens from the withdrawn amounts, and caps it at those amounts. The hook never takes a fee (no return delta); direct positions pay none. In a pooled vault, H and the HWM are tracked **per LP account**, never per position. Per-position ⁺ gives the curator an option worth 1.1× at 50-block rolls (`gaming_crystallise.py`).
 
 ### 2.6 Short-hold rule
 
@@ -343,12 +346,12 @@ At the default flow on 1s blocks, every curator beats full range, so "gross char
 2. **Window accumulator.** Check `cum` (int56) bounds at W = 3600 and `_floorDiv` for negative `cum` and Q8 values. Window-crossing cases: gap inside a window, gap exactly to the boundary, gap of 1 window, gap of k ≫ 1 windows, two touches in one second, and repeated timestamps (sub-second blocks). Differential: the on-chain `lvrGrowthGlobal` sequence must equal `est_A` on the reconstructed per-second series for random touch patterns.
 3. **Bitmap and outside values.** Register/deregister refcounts. Outside initialisation at registration. Flips when the mean lands exactly on a registered tick. `lvrInside`/`secondsInside` for lo/hi below, inside and above the mean, mod 2^256 wrap. Bitmap walk across word boundaries and the max tick span.
 4. **Exit stub.** `max(partial, rate)` at τ = 0 and τ = W−1; the (τ + W/3) division; rate EWMA update bounds; the in-range test uses the mean tick, not `lastTick`.
-5. **Exit fee.** Signed int256 composition. Rounding directions per term. `excess = net_c − max(net_f,0)`. `min` with H. H ≤ dust ⇒ fee 0. HWM carry across partial withdrawals. fee ≤ PERF·H. fee ≤ withdrawn amounts. Hook delta sign. A never-in-range position pays 0.
+5. **Exit fee.** Signed int256 composition. Rounding directions per term. `excess = net_c − max(net_f,0)`. `min` with H. H ≤ dust ⇒ fee 0. HWM carry across partial withdrawals. fee ≤ PERF·H. fee ≤ withdrawn amounts. A remove never returns a hook delta. A never-in-range position pays 0.
 6. **Benchmark index.** Φ_G accrual with ΔFG0·P̂ rounding up; signed wrap; ℓ_f resizing on multiple deposits and fractional withdrawals. Equivalence with a real full-range position under the same flows (`attribution_benchmark.py`).
 7. **Short-hold switch.** Correct at the `MIN_HOLD` boundary. Same-block add + remove does not revert and pays 0.
 8. **First-touch guard.** Exactly one `_touch` per block across swap, add and remove. No reentrancy via hook-originated calls.
 9. **Gas bounds.** Ordinary first touch ≤ ~7k. Window close with `MAX_RANGES_PER_CURATOR` × curators registered, and with a griefed bitmap.
-10. **Invariant run.** Random swaps, adds, removes and time jumps. Σ fees taken ≤ PERF × Σ max(0, H). The meter never reverts a swap.
+10. **Invariant run.** Random swaps, adds, removes and time jumps. Σ fees taken ≤ PERF × Σ max(0, H). The meter never reverts a swap. The hook never takes tokens.
 
 ## 5. Remaining risks
 
