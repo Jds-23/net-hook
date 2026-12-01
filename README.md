@@ -2,6 +2,8 @@
 
 A Uniswap v4 hook that lets LP curators charge a performance fee only on fees minus LVR above a passive full-range position.
 
+Built at the Atrium Hookathon.
+
 [Demo video](https://joydeeeep.com/r/net-demo-video) · [Live UI](https://joydeeeep.com/r/net-ui) · Contracts on Unichain Sepolia (chain 1301) below
 
 <!-- TODO: screenshot or GIF of the UI (Meter screen and a Swap with its before/after panel) -->
