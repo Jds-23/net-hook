@@ -125,11 +125,13 @@ contract NetHook is IHooks {
 
     function getHookPermissions() public pure returns (Hooks.Permissions memory p) {
         p.afterInitialize = true; // seed the meter, pick W from the fee tier
+        
         p.beforeAddLiquidity = true; // first touch
-        p.afterAddLiquidity = true; // registration
         p.beforeRemoveLiquidity = true; // first touch
-        p.afterRemoveLiquidity = true; // deregistration
         p.beforeSwap = true; // first touch = block-start price
+        
+        p.afterAddLiquidity = true; // registration
+        p.afterRemoveLiquidity = true; // deregistration
         // No return-delta permission: the hook never takes or adds tokens.
     }
 
