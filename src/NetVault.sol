@@ -23,6 +23,8 @@ import {NetMath} from "./libraries/NetMath.sol";
 import {Idx, VaultIdx} from "./libraries/VaultIdx.sol";
 import {NetAccountant} from "./NetAccountant.sol";
 import {LibClone} from "solady/utils/LibClone.sol";
+import {LibRLP} from "solady/utils/LibRLP.sol";
+import {CloneArgs} from "./libraries/CloneArgs.sol";
 
 /// @title NetVault (phase 3: per-LP accounts)
 /// @notice A curated vault holding one v4 range on a Net pool. LPs hold non-transferable shares. Each LP
@@ -52,6 +54,7 @@ contract NetVault is ERC20, IUnlockCallback {
     error RebalCostTooHigh(uint256 cost, uint256 value);
     error DriftCapTooHigh();
     error Drift();
+    error AlreadyInitialized();
 
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
@@ -67,17 +70,20 @@ contract NetVault is ERC20, IUnlockCallback {
 
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
-    address public immutable curator;
-    uint16 public immutable perfBps;
-    /// @notice Max rebalance swap cost at P̂, in bps of the vault's value at P̂ before the swap (#23).
-    uint16 public immutable MAX_REBAL_COST_BPS;
-    /// @notice Max |p/P̂ − 1| (live pool price vs P̂), in bps, for `deposit` and `withdraw` (#24).
-    uint16 public immutable MAX_DRIFT_BPS;
-    PoolId public immutable id;
-    Currency internal immutable c0;
-    Currency internal immutable c1;
-    uint24 internal immutable fee;
-    int24 internal immutable tickSpacing;
+    /// @notice The NetAccountant implementation each vault clones at `initialize`.
+    NetAccountant public immutable accountantImpl;
+
+    // Clone args layout (`NetVaultFactory`): curator (20) | id (32) | c0 (20) | c1 (20) | fee (3) |
+    // tickSpacing (3) | perfBps (2) | MAX_REBAL_COST_BPS (2) | MAX_DRIFT_BPS (2).
+    uint256 internal constant ARG_CURATOR = 0;
+    uint256 internal constant ARG_ID = 20;
+    uint256 internal constant ARG_C0 = 52;
+    uint256 internal constant ARG_C1 = 72;
+    uint256 internal constant ARG_FEE = 92;
+    uint256 internal constant ARG_TICK_SPACING = 95;
+    uint256 internal constant ARG_PERF = 98;
+    uint256 internal constant ARG_REBAL_CAP = 100;
+    uint256 internal constant ARG_DRIFT_CAP = 102;
 
     int24 public tickLower;
     int24 public tickUpper;
@@ -88,43 +94,79 @@ contract NetVault is ERC20, IUnlockCallback {
     uint256 public lvrInsideSnapX128; // hook lvrGrowthInside of the current range at the last sync
     uint64 public secondsInsideSnap;
 
-    /// @notice Per-LP accounts and exit fee (CREATE from this vault at nonce 1).
-    NetAccountant public immutable accountant;
+    bool internal initialized;
 
-    constructor(
-        IPoolManager _poolManager,
-        NetHook _hook,
-        PoolKey memory key_,
-        address _curator,
-        uint16 _perfBps,
-        int24 _tickLower,
-        int24 _tickUpper,
-        uint16 _maxRebalCostBps,
-        uint16 _maxDriftBps,
-        NetAccountant _accountantImpl
-    ) ERC20("Net vault share", "NETV", 18) {
-        if (key_.currency0.isAddressZero()) revert NativeUnsupported();
-        if (_perfBps > _hook.MAX_PERF_BPS()) revert NetHook.PerfTooHigh(_perfBps);
-        // A cap above 10% of the vault per rebalance would not stop a curator draining principal.
-        if (_maxRebalCostBps > CAP_LIMIT) revert RebalCapTooHigh(_maxRebalCostBps);
-        // Shares are priced at P̂ while liquidity moves at the live price; past 10% the guard would let a
-        // depositor take a material cut of the other LPs' value. `_requireNoDrift` also relies on cap < 300%.
-        if (_maxDriftBps > CAP_LIMIT) revert DriftCapTooHigh();
+    /// @dev Implementation only: vaults are Solady clones of it with immutable args, made and initialised
+    ///      in one call by `NetVaultFactory`. The implementation itself is locked.
+    constructor(IPoolManager _poolManager, NetHook _hook, NetAccountant _accountantImpl)
+        ERC20("Net vault share", "NETV", 18)
+    {
         poolManager = _poolManager;
         hook = _hook;
-        curator = _curator;
-        perfBps = _perfBps;
-        MAX_REBAL_COST_BPS = _maxRebalCostBps;
-        MAX_DRIFT_BPS = _maxDriftBps;
-        id = key_.toId();
-        c0 = key_.currency0;
-        c1 = key_.currency1;
-        fee = key_.fee;
-        tickSpacing = key_.tickSpacing;
+        accountantImpl = _accountantImpl;
+        initialized = true;
+    }
+
+    /// @notice Clone only, once: check the args, set the range and share metadata, create the accountant.
+    function initialize(int24 _tickLower, int24 _tickUpper) external {
+        if (initialized) revert AlreadyInitialized();
+        initialized = true;
+        if (_c0().isAddressZero()) revert NativeUnsupported();
+        uint16 perf = perfBps();
+        if (perf > hook.MAX_PERF_BPS()) revert NetHook.PerfTooHigh(perf);
+        // A cap above 10% of the vault per rebalance would not stop a curator draining principal.
+        uint16 rebalCap = MAX_REBAL_COST_BPS();
+        if (rebalCap > CAP_LIMIT) revert RebalCapTooHigh(rebalCap);
+        // Shares are priced at P̂ while liquidity moves at the live price; past 10% the guard would let a
+        // depositor take a material cut of the other LPs' value. `_requireNoDrift` also relies on cap < 300%.
+        if (MAX_DRIFT_BPS() > CAP_LIMIT) revert DriftCapTooHigh();
         tickLower = _tickLower;
         tickUpper = _tickUpper;
-        accountant =
-            NetAccountant(LibClone.clone(address(_accountantImpl), abi.encodePacked(address(this), id, _perfBps)));
+        name = "Net vault share";
+        symbol = "NETV";
+        LibClone.clone(address(accountantImpl), abi.encodePacked(address(this), id(), perf));
+    }
+
+    // ================================================================== clone args
+
+    function curator() public view returns (address) {
+        return CloneArgs.addr(ARG_CURATOR);
+    }
+
+    function id() public view returns (PoolId) {
+        return PoolId.wrap(CloneArgs.word(ARG_ID));
+    }
+
+    function perfBps() public view returns (uint16) {
+        return CloneArgs.u16(ARG_PERF);
+    }
+
+    /// @notice Max rebalance swap cost at P̂, in bps of the vault's value at P̂ before the swap (#23).
+    function MAX_REBAL_COST_BPS() public view returns (uint16) {
+        return CloneArgs.u16(ARG_REBAL_CAP);
+    }
+
+    /// @notice Max |p/P̂ − 1| (live pool price vs P̂), in bps, for `deposit` and `withdraw` (#24).
+    function MAX_DRIFT_BPS() public view returns (uint16) {
+        return CloneArgs.u16(ARG_DRIFT_CAP);
+    }
+
+    /// @notice Per-LP accounts and exit fee: the clone this vault created at `initialize` (CREATE, nonce 1).
+    function accountant() public view returns (NetAccountant) {
+        return NetAccountant(LibRLP.computeAddress(address(this), 1));
+    }
+
+    function _c0() internal view returns (Currency) {
+        return Currency.wrap(CloneArgs.addr(ARG_C0));
+    }
+
+    function _c1() internal view returns (Currency) {
+        return Currency.wrap(CloneArgs.addr(ARG_C1));
+    }
+
+    /// @dev solmate caches the separator of the implementation; each clone has its own address.
+    function DOMAIN_SEPARATOR() public view override returns (bytes32) {
+        return computeDomainSeparator();
     }
 
     // ================================================================== shares are not transferable
@@ -170,7 +212,7 @@ contract NetVault is ERC20, IUnlockCallback {
     ///         curator side of every LP (spec §2.5); ℓ_f is not resized. Reverts if that cost is above
     ///         MAX_REBAL_COST_BPS of the vault's value at P̂ before the swap.
     function rebalance(int24 lo, int24 hi, SwapParams calldata swap) external returns (uint256 cost) {
-        if (msg.sender != curator) revert NotCurator();
+        if (msg.sender != curator()) revert NotCurator();
         cost = abi.decode(poolManager.unlock(abi.encode(REBALANCE, abi.encode(lo, hi, swap))), (uint256));
     }
 
@@ -203,7 +245,7 @@ contract NetVault is ERC20, IUnlockCallback {
     // ================================================================== pool plumbing
 
     function _key() internal view returns (PoolKey memory) {
-        return PoolKey(c0, c1, fee, tickSpacing, IHooks(address(hook)));
+        return PoolKey(_c0(), _c1(), CloneArgs.u24(ARG_FEE), CloneArgs.i24(ARG_TICK_SPACING), IHooks(address(hook)));
     }
 
     function positionKey() public view returns (bytes32) {
@@ -211,7 +253,7 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     function liquidity() public view returns (uint128) {
-        return poolManager.getPositionLiquidity(id, positionKey());
+        return poolManager.getPositionLiquidity(id(), positionKey());
     }
 
     function _modify(int256 delta) internal returns (BalanceDelta callerDelta, BalanceDelta fees) {
@@ -225,12 +267,12 @@ contract NetVault is ERC20, IUnlockCallback {
     function _takeToIdle(BalanceDelta d) internal {
         if (d.amount0() > 0) {
             uint256 a = uint256(int256(d.amount0()));
-            poolManager.take(c0, address(this), a);
+            poolManager.take(_c0(), address(this), a);
             idle0 += a;
         }
         if (d.amount1() > 0) {
             uint256 a = uint256(int256(d.amount1()));
-            poolManager.take(c1, address(this), a);
+            poolManager.take(_c1(), address(this), a);
             idle1 += a;
         }
     }
@@ -244,7 +286,7 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     function _sHat() internal view returns (uint160 s) {
-        (s,) = hook.closeState(id);
+        (s,) = hook.closeState(id());
     }
 
     /// @dev Revert with `Drift` unless |p/p̂ − 1| ≤ MAX_DRIFT_BPS, with p the live price (√p = s) and p̂ = P̂
@@ -253,9 +295,9 @@ contract NetVault is ERC20, IUnlockCallback {
     ///      The division rounds up, so the check rounds toward reverting. |s − h| > h means p/p̂ > 4, far past
     ///      any cap (≤ 10%); it reverts early, which also bounds the mulDiv.
     function _requireNoDrift(uint160 h) internal view returns (uint160 s) {
-        (s,,,) = poolManager.getSlot0(id);
+        (s,,,) = poolManager.getSlot0(id());
         uint256 d = s > h ? s - h : h - s;
-        if (d > h || FullMath.mulDivRoundingUp(d, uint256(s) + h, h) * 10_000 > uint256(MAX_DRIFT_BPS) * h) {
+        if (d > h || FullMath.mulDivRoundingUp(d, uint256(s) + h, h) * 10_000 > uint256(MAX_DRIFT_BPS()) * h) {
             revert Drift();
         }
     }
@@ -275,7 +317,7 @@ contract NetVault is ERC20, IUnlockCallback {
         (BalanceDelta d,) = _modify(0);
         _takeToIdle(d);
         uint256 fv = NetMath.value0(uint256(int256(d.amount0())), _sHat(), false) + uint256(int256(d.amount1()));
-        (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id, tickLower, tickUpper);
+        (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id(), tickLower, tickUpper);
         Idx memory x = idx;
         unchecked {
             VaultIdx.accrue(x, fv, lvrIn - lvrInsideSnapX128, secIn - secondsInsideSnap, l, totalSupply);
@@ -286,7 +328,7 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     function _snapRange() internal {
-        (lvrInsideSnapX128, secondsInsideSnap) = hook.lvrGrowthInside(id, tickLower, tickUpper);
+        (lvrInsideSnapX128, secondsInsideSnap) = hook.lvrGrowthInside(id(), tickLower, tickUpper);
     }
 
     // ================================================================== deposit / withdraw
@@ -307,20 +349,20 @@ contract NetVault is ERC20, IUnlockCallback {
     /// @dev Book the deposit in the LP's account (opened or merged by the accountant), at the shares before
     ///      this mint, and emit it with the LP's new ℓ_f.
     function _book(address lp, uint256 x0, uint256 y0, uint160 s, uint256 shares) internal {
-        uint128 lF = accountant.onDeposit(lp, x0, y0, s, balanceOf[lp] - shares);
+        uint128 lF = accountant().onDeposit(lp, x0, y0, s, balanceOf[lp] - shares);
         emit Deposited(lp, x0, y0, shares, lF);
     }
 
     /// @dev Add the most liquidity the amounts allow at the live price, paid by `from`; return the principal.
     function _addLiquidity(address from, uint256 a0Max, uint256 a1Max) internal returns (uint256 x0, uint256 y0) {
         bool wasLive = liquidity() > 0;
-        (uint160 sqrtP,,,) = poolManager.getSlot0(id);
+        (uint160 sqrtP,,,) = poolManager.getSlot0(id());
         uint128 l = LiquidityAmounts.getLiquidityForAmounts(
             sqrtP, TickMath.getSqrtPriceAtTick(tickLower), TickMath.getSqrtPriceAtTick(tickUpper), a0Max, a1Max
         );
         if (l == 0) revert ZeroLiquidity();
         (BalanceDelta d, BalanceDelta f) = _modify(int256(uint256(l)));
-        if (!hook.registered(id, positionKey())) revert NotRegistered();
+        if (!hook.registered(id(), positionKey())) revert NotRegistered();
         if (!wasLive) _snapRange();
         // Principal paid in = −(callerDelta − fees). Fees are 0 here (just poked); any are kept as idle.
         x0 = uint256(-int256(d.amount0() - f.amount0()));
@@ -329,8 +371,8 @@ contract NetVault is ERC20, IUnlockCallback {
             idle0 -= x0;
             idle1 -= y0;
         }
-        _pay(c0, from, x0);
-        _pay(c1, from, y0);
+        _pay(_c0(), from, x0);
+        _pay(_c1(), from, y0);
         _takeToIdle(f);
     }
 
@@ -343,7 +385,7 @@ contract NetVault is ERC20, IUnlockCallback {
         }
         if (sp.amountSpecified != 0) cost = _swap(sp);
         // Cost is rounded up (paid up, received down) and v down, so the check rounds against the curator.
-        if (cost * 10_000 > v * MAX_REBAL_COST_BPS) revert RebalCostTooHigh(cost, v);
+        if (cost * 10_000 > v * MAX_REBAL_COST_BPS()) revert RebalCostTooHigh(cost, v);
         tickLower = lo;
         tickUpper = hi;
         if (idle0 > 0 || idle1 > 0) _addLiquidity(address(this), idle0, idle1);
@@ -364,13 +406,13 @@ contract NetVault is ERC20, IUnlockCallback {
         if (d.amount0() < 0) {
             uint256 a = uint256(-int256(d.amount0()));
             idle0 -= a;
-            _pay(c0, address(this), a);
+            _pay(_c0(), address(this), a);
             paid = NetMath.value0(a, s, true);
         }
         if (d.amount1() < 0) {
             uint256 a = uint256(-int256(d.amount1()));
             idle1 -= a;
-            _pay(c1, address(this), a);
+            _pay(_c1(), address(this), a);
             paid += a;
         }
         if (d.amount0() > 0) recv = NetMath.value0(uint256(int256(d.amount0())), s, false);
@@ -385,7 +427,7 @@ contract NetVault is ERC20, IUnlockCallback {
         uint256 valueAtHat = _vaultValue(sqrtPriceHat);
         _requireNoDrift(sqrtPriceHat);
         (uint256 exitFee, int256 excess, int256 hodlPnl) =
-            accountant.onWithdraw(lp, shares, sharesBefore, sqrtPriceHat, valueAtHat);
+            accountant().onWithdraw(lp, shares, sharesBefore, sqrtPriceHat, valueAtHat);
         return _settleExit(lp, shares, to, sqrtPriceHat, exitFee, excess, hodlPnl);
     }
 
@@ -397,10 +439,11 @@ contract NetVault is ERC20, IUnlockCallback {
         int256 hodlPnl;
         {
             uint256 valueAtHat = _vaultValue(sqrtPriceHat);
-            (uint160 sqrtPriceLive,,,) = poolManager.getSlot0(id);
-            (exitFee, excess, hodlPnl) = accountant.onEmergencyWithdraw(
-                lp, shares, sharesBefore, sqrtPriceHat, valueAtHat, sqrtPriceLive, _vaultValue(sqrtPriceLive)
-            );
+            (uint160 sqrtPriceLive,,,) = poolManager.getSlot0(id());
+            (exitFee, excess, hodlPnl) = accountant()
+                .onEmergencyWithdraw(
+                    lp, shares, sharesBefore, sqrtPriceHat, valueAtHat, sqrtPriceLive, _vaultValue(sqrtPriceLive)
+                );
         }
         return _settleExit(lp, shares, to, sqrtPriceHat, exitFee, excess, hodlPnl);
     }
@@ -425,7 +468,7 @@ contract NetVault is ERC20, IUnlockCallback {
         (out0, out1) = _redeem(shares);
         _burn(lp, shares);
         (uint256 fee0, uint256 fee1) = NetMath.splitFee(exitFee, out0, out1, sqrtPriceHat);
-        _send(fee0, fee1, curator);
+        _send(fee0, fee1, curator());
         out0 -= fee0;
         out1 -= fee1;
         _send(out0, out1, to);
@@ -434,8 +477,8 @@ contract NetVault is ERC20, IUnlockCallback {
     }
 
     function _send(uint256 a0, uint256 a1, address to) internal {
-        if (a0 > 0) ERC20(Currency.unwrap(c0)).safeTransfer(to, a0);
-        if (a1 > 0) ERC20(Currency.unwrap(c1)).safeTransfer(to, a1);
+        if (a0 > 0) ERC20(Currency.unwrap(_c0())).safeTransfer(to, a0);
+        if (a1 > 0) ERC20(Currency.unwrap(_c1())).safeTransfer(to, a1);
     }
 
     /// @dev Pull `shares`/supply of the position and of idle into the vault; return the amounts.

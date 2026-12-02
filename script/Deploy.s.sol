@@ -17,6 +17,7 @@ import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 import {NetHook} from "../src/NetHook.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {NetVaultFactory} from "../src/NetVaultFactory.sol";
 
 /// @notice Testnet deployment (default: Unichain Sepolia, chain 1301): NetHook at a mined address, two
 ///         mock tokens, a 5bp Net pool with background liquidity, test routers, and a NetVault with a
@@ -71,8 +72,8 @@ contract Deploy is Script {
     }
 
     function _vault(Out memory o, PoolKey memory key) internal {
-        NetAccountant accImpl = new NetAccountant(o.pm, o.hook);
-        o.vault = new NetVault(o.pm, o.hook, key, msg.sender, 2000, -2000, 2000, 50, 50, accImpl);
+        NetVaultFactory factory = new NetVaultFactory(new NetVault(o.pm, o.hook, new NetAccountant(o.pm, o.hook)));
+        o.vault = factory.createVault(key, msg.sender, 2000, -2000, 2000, 50, 50, bytes32(0));
     }
 
     function _mine(bytes memory args) internal view returns (address, bytes32) {
