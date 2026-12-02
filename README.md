@@ -83,7 +83,7 @@ The hook has no return-delta permission. Every callback returns a zero delta.
 - Full-range benchmark Φ_G built from `getFeeGrowthGlobals`: [`_accrueFees` L314](src/NetHook.sol#L314), [`phiGNow` L429](src/NetHook.sol#L429).
 - Opt-in registration through `hookData`: [`_maybeRegister` L379](src/NetHook.sol#L379).
 - The vault manages its position through `PoolManager.unlock`: [`NetVault.sol#L142`](src/NetVault.sol#L142), [`unlockCallback` L174](src/NetVault.sol#L174).
-- The accountant reads `getFeeGrowthInside` next to the hook's `lvrGrowthInside`: [`NetAccountant.sol#L202`](src/NetAccountant.sol#L202).
+- The accountant reads `getFeeGrowthInside` next to the hook's `lvrGrowthInside`: [`NetAccountant.sol#L259`](src/NetAccountant.sol#L259).
 - The SDK quotes swaps with `V4Quoter` and reads prices with `StateView`: [`ts/packages/sdk/src/actions/swap.ts`](ts/packages/sdk/src/actions/swap.ts).
 
 ## Built with Unichain
@@ -116,7 +116,7 @@ Hook gas per transaction, hook frame only:
 | `beforeSwap`, later in the same block | 4,259 |
 | `beforeSwap` that closes a window (once per window per pool) | 54,963 |
 
-Runtime sizes: NetHook 14,310 B, NetVault 16,533 B, NetAccountant 13,880 B (EIP-170 limit 24,576 B).
+Runtime sizes: NetHook 14,310 B, NetVault 16,940 B, NetAccountant 14,590 B (EIP-170 limit 24,576 B). The deployed accountant is the pre-rewrite version (13,880 B; `getLp`, event arg `excess`).
 
 ## Run locally
 
@@ -170,4 +170,4 @@ Joydeep Singha ([Jds-23](https://github.com/Jds-23)). Solo: contracts, tests, SD
 
 ---
 
-More detail: [dev log](docs/DEVLOG.md), [design spec](docs/net-v2-spec.md), [SDK and CLI](ts/README.md).
+More detail: [dev log](docs/DEVLOG.md), [design spec](docs/net-v2-spec.md), [accountant names and layout](docs/accountant-design.md), [code style](docs/code-style.md), [SDK and CLI](ts/README.md).

@@ -10,7 +10,7 @@ hook's views. Design: `docs/net-v2-spec.md`.
 |---|---|
 | `NetHook` | Public LVR meter: per-pool and per-tick state, benchmark index Φ_G, range registration. No per-LP state, no fee, no return delta. |
 | `NetVault` | Non-transferable shares, one v4 position (unlock callback), per-share curator indices (`_sync`), curator rebalance with its cost cap, drift guard, `emergencyWithdraw`, fee split and payout, all vault events. |
-| `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, HWM carry), the exit-fee rule including the emergency worse-of, and the LP views `getLp`, `pendingPnlSinceEntry`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit`, `onWithdraw` and `onEmergencyWithdraw` are vault-only (#32, exit split). |
+| `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, hurdle carry), the exit-fee rule including the emergency worse-of, and the LP views `getAccount`, `pendingPnlSinceEntry`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit`, `onWithdraw` and `onEmergencyWithdraw` are vault-only (#32, exit split). |
 
 ## Status
 | Phase | Scope (spec §) | State |
@@ -26,6 +26,7 @@ hook's views. Design: `docs/net-v2-spec.md`.
 | #18 | Redeploy of the meter-only hook and the capped vault (#23, #24); SDK and CLI updated | addresses mined and dry-run on a fork; broadcast pending (see Deployments) |
 | #32 | Per-LP accounting split from `NetVault` into `NetAccountant` (EIP-170 headroom), pure move | done, tested; part of the pending #18 broadcast |
 | exit split | Guarded and emergency exits as separate paths (`_withdraw` / `_emergencyWithdraw`, `onWithdraw` / `onEmergencyWithdraw`) instead of a flag and a live-price-0 sentinel; no behaviour change (`docs/exit-flow.md`) | done, tested (branch `refactor/split-emergency-exit`); not deployed |
+| readable accountant | `NetAccountant` rewritten for readability (`docs/accountant-design.md`, `docs/code-style.md`): typed units (`Token1`, `GrowthX128`, `SqrtPriceX96`, `Shares`), `LpAccount` and `ExitFee` libraries, typed `VaultIndices`, thin contract plus `INetAccountant`. Exit quotes and the `ExitFee` event report E' = excess − hurdleCarry instead of the raw excess (fees unchanged). ABI: `getLp` → `getAccount` (nested `AccountState`), `id` → `poolId`, `previewExitFee` returns `ExitQuote{fee, excessOverHurdle, pnlVsHodl}`, event arg `excess` → `excessOverHurdle`, `hwmCarry` → `hurdleCarry`. Sizes: NetAccountant 13,880 → 14,590 B, NetVault 16,533 → 16,940 B. Gas: top-up +0.4%, partial withdraw +1.3%, rebalance +0.05%, emergency withdraw +3.0%. | done, tested (branch `refactor/readable-accountant-p3-docs-review`); not deployed (the Unichain Sepolia deployment runs the old accountant) |
 | ts | TypeScript SDK and `net` CLI (viem, ox, incur), see `ts/README.md` | done (branches `feat/ts-1-scaffold` to `feat/ts-5-docs`) |
 
 ## Run
@@ -142,7 +143,7 @@ Superseded (other ABIs; kept in the SDK's `superseded` list for old events only)
   either aligns the price first or must revert; a withdraw outside the cap must revert and then exits
   through `emergencyWithdraw`, bounded by PERF·φ·max(0, H) with the H it charged (from `ExitFee`).
   `invariant_driftGuard` checks that no guarded action passed outside the cap.
-  HWM carry (#22): a top-up after MIN_HOLD crystallises the hurdle into `hwmCarry` and matches the
+  HWM carry (#22): a top-up after MIN_HOLD crystallises the hurdle into `hurdleCarry` and matches the
   reference model, and a top-up inside MIN_HOLD sets no carry. An under-water top-up pays less than
   the new lot alone while the loss lot has not recovered, and once it has, pays no less than the loss
   lot alone and no more than the two lots separately. After a partial exit the carry is scaled
@@ -237,11 +238,11 @@ Earlier NetVault runtimes: 23,646 B before #24, 23,442 B before #23, 22,981 B be
   A short-hold exit books rate × seconds on the current liquidity, so adding during the hold over-books
   (LP-favouring).
 - HWM carry (#22): the vault never resets an account, so a deficit (negative E') stays in the
-  cumulative accruals instead of moving into `hwmCarry` as the spec's `hwmCarry = −E'` would. A top-up
-  after MIN_HOLD crystallises the benchmark hurdle, `hwmCarry += max(benchmarkFeesAcc − benchmarkLvrAcc, 0)`, and resets
+  cumulative accruals instead of moving into `hurdleCarry` as the spec's `hurdleCarry = −E'` would. A top-up
+  after MIN_HOLD crystallises the benchmark hurdle, `hurdleCarry += max(benchmarkFeesAcc − benchmarkLvrAcc, 0)`, and resets
   the benchmark accruals. This keeps E' additive across the merge, so the new lot's benchmark never nets
   against the old lot's hurdle. A partial exit scales the carry, `⌈carry·keep/all⌉`. A top-up inside
-  MIN_HOLD stays one benchmark segment. `entryTs` stays at the first deposit (it is not blended).
+  MIN_HOLD stays one benchmark segment. `entryTimestamp` stays at the first deposit (it is not blended).
   Weighted-average merging can still hide a loss lot against a gain lot through the HODL cap and the
   `⁺` (#20).
 - The vault reads `feeGrowthInside` / `lvrGrowthInside` before removing liquidity: removing a position's
