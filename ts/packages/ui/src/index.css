@@ -1,75 +1,56 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@custom-variant dark (&:where(.dark, .dark *));
-
-/* Porto theme tokens (apps/theme/porto-theme.ts), light then dark. */
+/* Ink & Rust tokens: paper, two creams, ink linework, one rust accent. */
 :root {
-  --th-base: #fcfcfc;
-  --th-base-alt: #f0f0f0;
-  --th-base-plane: #f9f9f9;
-  --th-base-border: #e0e0e0;
-  --th-base-hovered: #f0f0f0;
-  --th-base-content: #202020;
-  --th-base-secondary: #838383;
-  --th-base-tertiary: #8d8d8d;
-  --th-accent: #0588f0;
-  --th-focus: #0090ff;
-  --th-separator: #e0e0e0;
-  --th-frame: #fcfcfc;
-  --th-frame-border: #f0f0f0;
-  --th-field: #f9f9f9;
-  --th-field-border: #e0e0e0;
-  --th-field-error: #eb8e90;
-  --th-primary: #0090ff;
-  --th-primary-hovered: #058bf0;
-  --th-secondary: #e8e8e8;
-  --th-secondary-hovered: #e0e0e0;
-  --th-disabled: #f0f0f0;
-  --th-disabled-content: #bbbbbb;
-  --th-positive: #30a46c;
-  --th-positive-bg: #e3f3e8;
-  --th-negative: #e5484d;
-  --th-negative-bg: #fcd8da;
-  --th-warning: #e2a336;
-  --th-warning-bg: #fefbe9;
-}
+  --ir-paper: #f5eddd;
+  --ir-panel: #fcf9ed;
+  --ir-tint: #f6efe2;
+  --ir-accent-tint: #f9ecdb;
+  --ir-ink: #231f15;
+  --ir-ink-muted: #6b665b;
+  --ir-rule: #908c80;
+  --ir-ghost: #a9a395;
+  --ir-ghost-soft: #d3cec1;
+  --ir-accent: #ad543a;
+  --ir-accent-text: #9a4a33;
 
-.dark {
-  --th-base: #191919;
-  --th-base-alt: #2a2a2a;
-  --th-base-plane: #222222;
-  --th-base-border: #2a2a2a;
-  --th-base-hovered: #222222;
-  --th-base-content: #eeeeee;
-  --th-base-secondary: #7b7b7b;
-  --th-base-tertiary: #6e6e6e;
-  --th-accent: #3b9eff;
-  --th-focus: #0090ff;
-  --th-separator: #484848;
-  --th-frame: #191919;
-  --th-frame-border: #313131;
-  --th-field: #191919;
-  --th-field-border: #313131;
-  --th-field-error: #b54548;
-  --th-primary: #0090ff;
-  --th-primary-hovered: #3b9eff;
-  --th-secondary: #2a2a2a;
-  --th-secondary-hovered: #313131;
-  --th-disabled: #222222;
-  --th-disabled-content: #606060;
-  --th-positive: #30a46c;
-  --th-positive-bg: #1a3428;
-  --th-negative: #e5484d;
-  --th-negative-bg: #500f1c;
-  --th-warning: #f59e0b;
-  --th-warning-bg: #252018;
-}
+  --stroke-hair: 1px;
+  --stroke-line: 2px;
+  --stroke-heavy: 3px;
+  --hatch-angle: 45deg;
+  --hatch-pitch: 8px;
 
-/* shadcn variables, mapped onto Porto tokens. */
-:root,
-.dark {
-  --radius: 8px;
+  --th-base: var(--ir-panel);
+  --th-base-alt: var(--ir-tint);
+  --th-base-plane: var(--ir-paper);
+  --th-base-border: var(--ir-ink);
+  --th-base-hovered: var(--ir-tint);
+  --th-base-content: var(--ir-ink);
+  --th-base-secondary: var(--ir-ink-muted);
+  --th-base-tertiary: var(--ir-ink-muted);
+  --th-accent: var(--ir-accent-text);
+  --th-focus: var(--ir-ink);
+  --th-separator: var(--ir-rule);
+  --th-frame: var(--ir-paper);
+  --th-frame-border: var(--ir-ink);
+  --th-field: var(--ir-panel);
+  --th-field-border: var(--ir-ink);
+  --th-field-error: var(--ir-accent);
+  --th-primary: var(--ir-accent);
+  --th-primary-hovered: var(--ir-accent-text);
+  --th-secondary: var(--ir-panel);
+  --th-secondary-hovered: var(--ir-tint);
+  --th-disabled: var(--ir-tint);
+  --th-disabled-content: var(--ir-ghost);
+  --th-positive: var(--ir-ink);
+  --th-positive-bg: var(--ir-tint);
+  --th-negative: var(--ir-accent-text);
+  --th-negative-bg: var(--ir-accent-tint);
+  --th-warning: var(--ir-accent-text);
+  --th-warning-bg: var(--ir-accent-tint);
+
+  --radius: 0px;
   --background: var(--th-base-plane);
   --foreground: var(--th-base-content);
   --card: var(--th-base);
@@ -77,7 +58,7 @@
   --popover: var(--th-base);
   --popover-foreground: var(--th-base-content);
   --primary: var(--th-primary);
-  --primary-foreground: #ffffff;
+  --primary-foreground: var(--ir-panel);
   --secondary: var(--th-secondary);
   --secondary-foreground: var(--th-base-content);
   --muted: var(--th-base-alt);
@@ -91,15 +72,29 @@
 }
 
 @theme inline {
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --font-sans: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --font-display: "IBM Plex Sans Condensed", "IBM Plex Sans", "Arial Narrow", system-ui, sans-serif;
 
-  --radius-sm: 5px;
-  --radius-md: 8px;
-  --radius-lg: 14px;
-  --radius-th_small: 5px;
-  --radius-th_medium: 8px;
-  --radius-th_large: 14px;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-th_small: 0px;
+  --radius-th_medium: 0px;
+  --radius-th_large: 0px;
+
+  --color-ir_paper: var(--ir-paper);
+  --color-ir_panel: var(--ir-panel);
+  --color-ir_tint: var(--ir-tint);
+  --color-ir_accent-tint: var(--ir-accent-tint);
+  --color-ir_ink: var(--ir-ink);
+  --color-ir_ink-muted: var(--ir-ink-muted);
+  --color-ir_rule: var(--ir-rule);
+  --color-ir_ghost: var(--ir-ghost);
+  --color-ir_ghost-soft: var(--ir-ghost-soft);
+  --color-ir_accent: var(--ir-accent);
+  --color-ir_accent-text: var(--ir-accent-text);
 
   --color-th_base: var(--th-base-content);
   --color-th_base-bg: var(--th-base);
@@ -150,11 +145,64 @@
   html {
     color-scheme: light;
   }
-  html.dark {
-    color-scheme: dark;
-  }
   body {
     @apply bg-th_base-plane font-sans text-th_base antialiased;
     font-feature-settings: "tnum";
+  }
+  ::selection {
+    background: var(--ir-accent-tint);
+    color: var(--ir-ink);
+  }
+}
+
+@utility ir-hatch {
+  background-image: repeating-linear-gradient(
+    var(--hatch-angle),
+    transparent 0 calc(var(--hatch-pitch) - var(--stroke-hair)),
+    var(--ir-ink) calc(var(--hatch-pitch) - var(--stroke-hair)) var(--hatch-pitch)
+  );
+}
+
+@utility ir-hatch-ghost {
+  background-image: repeating-linear-gradient(
+    var(--hatch-angle),
+    transparent 0 calc(var(--hatch-pitch) - var(--stroke-hair)),
+    var(--ir-ghost-soft) calc(var(--hatch-pitch) - var(--stroke-hair)) var(--hatch-pitch)
+  );
+}
+
+@layer components {
+  .ir-plaque {
+    position: relative;
+    display: inline-block;
+    padding: 6px 22px;
+    background: var(--ir-panel);
+    border: var(--stroke-line) solid var(--ir-ink);
+    outline: var(--stroke-hair) solid var(--ir-ink);
+    outline-offset: -5px;
+    font-family: var(--font-display);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.1;
+    color: var(--ir-ink);
+  }
+  .ir-plaque::before,
+  .ir-plaque::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    width: 5px;
+    height: 5px;
+    margin-top: -2.5px;
+    border: var(--stroke-hair) solid var(--ir-ink);
+    border-radius: 50%;
+    background: var(--ir-panel);
+  }
+  .ir-plaque::before {
+    left: 6px;
+  }
+  .ir-plaque::after {
+    right: 6px;
   }
 }

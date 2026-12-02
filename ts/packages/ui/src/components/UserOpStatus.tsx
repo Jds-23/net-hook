@@ -16,7 +16,7 @@ export function UserOpStatus({
   const txHash = 'txHash' in state ? state.txHash : undefined
   const userOpHash = 'userOpHash' in state ? state.userOpHash : undefined
   return (
-    <div className="flex flex-col gap-1 rounded-th_medium border border-th_base-border bg-th_base-bg px-3 py-2.5 text-sm">
+    <div className="flex flex-col gap-1 border-2 border-th_base-border bg-th_base-bg px-3 py-2.5 text-sm">
       <div className="flex items-center gap-3">
         {icon(state)}
         <span className="flex-1">{title}</span>

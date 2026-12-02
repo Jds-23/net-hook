@@ -19,7 +19,7 @@ export function Screen({
 }) {
   return (
     <div className="flex flex-col gap-4 py-4" style={{ maxWidth }}>
-      <h1 className="mb-4 flex items-center gap-2 text-2xl text-th_base">
+      <h1 className="mb-4 flex items-center gap-2 border-th_base-border border-b-[3px] pb-3 font-display font-bold text-4xl text-th_base uppercase leading-none tracking-[0.02em]">
         {title}
         {onRefresh && (
           <Button
@@ -49,10 +49,14 @@ Screen.Section = function Section({
 }) {
   return (
     <section className="w-full">
-      {title && <h2 className="mb-3 flex items-center gap-2 text-lg text-th_base">{title}</h2>}
+      {title && (
+        <h2 className="mb-3 flex items-center gap-2 font-display font-bold text-lg text-th_base uppercase tracking-[0.04em]">
+          {title}
+        </h2>
+      )}
       <div
         className={cn(
-          surface !== 'plane' && 'rounded-th_medium border border-th_base-border p-4',
+          surface !== 'plane' && 'border-2 border-th_base-border p-4',
           surface === 'base' && 'bg-th_base-bg',
           surface === 'base-alt' && 'bg-th_base-alt',
         )}
