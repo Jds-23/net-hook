@@ -40,12 +40,12 @@ contract NetVault is ERC20, INetVaultCore {
         address lp;
         uint256 amount0Max;
         uint256 amount1Max;
-        uint256 minShares;
+        Shares minShares;
     }
 
     struct ExitArgs {
         address lp;
-        uint256 shares;
+        Shares shares;
         address to;
     }
 
@@ -138,21 +138,18 @@ contract NetVault is ERC20, INetVaultCore {
 
     /// @inheritdoc INetVaultCore
     function deposit(uint256 amount0Max, uint256 amount1Max, uint256 minShares) external returns (uint256 shares) {
-        DepositArgs memory args = DepositArgs(msg.sender, amount0Max, amount1Max, minShares);
+        DepositArgs memory args = DepositArgs(msg.sender, amount0Max, amount1Max, Shares.wrap(minShares));
         shares = abi.decode(poolManager.unlock(abi.encode(Action.Deposit, args)), (uint256));
     }
 
     /// @inheritdoc INetVaultCore
     function withdraw(uint256 shares, address to) external returns (uint256 amount0, uint256 amount1) {
-        ExitArgs memory args = ExitArgs(msg.sender, shares, to);
-        (amount0, amount1) = abi.decode(poolManager.unlock(abi.encode(Action.Withdraw, args)), (uint256, uint256));
+        return _unlockExit(Action.Withdraw, ExitArgs(msg.sender, Shares.wrap(shares), to));
     }
 
     /// @inheritdoc INetVaultCore
     function emergencyWithdraw(uint256 shares, address to) external returns (uint256 amount0, uint256 amount1) {
-        ExitArgs memory args = ExitArgs(msg.sender, shares, to);
-        (amount0, amount1) =
-            abi.decode(poolManager.unlock(abi.encode(Action.EmergencyWithdraw, args)), (uint256, uint256));
+        return _unlockExit(Action.EmergencyWithdraw, ExitArgs(msg.sender, Shares.wrap(shares), to));
     }
 
     /// @inheritdoc INetVaultCore
@@ -170,11 +167,18 @@ contract NetVault is ERC20, INetVaultCore {
         if (msg.sender != address(poolManager)) revert INetVault.NotPoolManager();
         Action action = abi.decode(data[:32], (Action));
         bytes calldata args = data[32:];
-        _syncIndices();
-        if (action == Action.Deposit) return abi.encode(_deposit(abi.decode(args, (DepositArgs))));
-        if (action == Action.Withdraw) return abi.encode(_withdraw(abi.decode(args, (ExitArgs))));
-        if (action == Action.EmergencyWithdraw) return abi.encode(_emergencyWithdraw(abi.decode(args, (ExitArgs))));
-        return abi.encode(_rebalance(abi.decode(args, (RebalanceArgs))));
+        uint128 positionLiquidity = liquidity();
+        SqrtPriceX96 sqrtPriceHat = _syncIndices(positionLiquidity);
+        VaultHoldings memory holdings = _holdings(positionLiquidity);
+        if (action == Action.Deposit) {
+            return abi.encode(_deposit(abi.decode(args, (DepositArgs)), holdings, sqrtPriceHat));
+        }
+        if (action == Action.Rebalance) {
+            return abi.encode(_rebalance(abi.decode(args, (RebalanceArgs)), holdings, sqrtPriceHat));
+        }
+        ExitArgs memory exitArgs = abi.decode(args, (ExitArgs));
+        if (action == Action.Withdraw) return abi.encode(_withdraw(exitArgs, holdings, sqrtPriceHat));
+        return abi.encode(_emergencyWithdraw(exitArgs, holdings, sqrtPriceHat));
     }
 
     /// @inheritdoc INetVaultCore
@@ -189,60 +193,73 @@ contract NetVault is ERC20, INetVaultCore {
 
     /// @inheritdoc INetVaultCore
     function totalValueAtHat() external view returns (Token1) {
-        return VaultMath.vaultValueDown(_holdings(), _sqrtPriceHat());
+        return VaultMath.vaultValueDown(_holdings(liquidity()), _sqrtPriceHat());
     }
 
-    function _deposit(DepositArgs memory args) internal returns (uint256) {
-        SqrtPriceX96 sqrtPriceHat = _sqrtPriceHat();
-        VaultMath.requireWithinDrift(_sqrtPriceLive(), sqrtPriceHat, maxDriftBps);
-        Token1 vaultValueBefore = VaultMath.vaultValueDown(_holdings(), sqrtPriceHat);
-        TokenAmounts memory paidIn = _addLiquidity(args.lp, TokenAmounts(args.amount0Max, args.amount1Max));
+    function _unlockExit(Action action, ExitArgs memory args) internal returns (uint256 amount0, uint256 amount1) {
+        (amount0, amount1) = abi.decode(poolManager.unlock(abi.encode(action, args)), (uint256, uint256));
+    }
+
+    function _deposit(DepositArgs memory args, VaultHoldings memory holdings, SqrtPriceX96 sqrtPriceHat)
+        internal
+        returns (Shares minted)
+    {
+        SqrtPriceX96 sqrtPriceLive = _sqrtPriceLive();
+        VaultMath.requireWithinDrift(sqrtPriceLive, sqrtPriceHat, maxDriftBps);
+        Token1 vaultValueBefore = VaultMath.vaultValueDown(holdings, sqrtPriceHat);
+        TokenAmounts memory amountsMax = TokenAmounts(args.amount0Max, args.amount1Max);
+        TokenAmounts memory paidIn = _addLiquidity(args.lp, amountsMax, sqrtPriceLive);
+        if (holdings.liquidity == 0) _snapshotRange();
         Token1 depositValue = VaultMath.amountsValueDown(paidIn, sqrtPriceHat);
-        Shares minted = VaultMath.sharesForDepositDown(depositValue, vaultValueBefore, Shares.wrap(totalSupply));
+        minted = VaultMath.sharesForDepositDown(depositValue, vaultValueBefore, Shares.wrap(totalSupply));
         _requireMintable(minted, args.minShares);
         _mint(args.lp, minted.raw());
         _bookDeposit(args.lp, paidIn, sqrtPriceHat, minted);
-        return minted.raw();
     }
 
-    function _withdraw(ExitArgs memory args) internal returns (TokenAmounts memory) {
+    function _withdraw(ExitArgs memory args, VaultHoldings memory holdings, SqrtPriceX96 sqrtPriceHat)
+        internal
+        returns (TokenAmounts memory)
+    {
         Shares sharesBefore = _requireRedeemable(args.lp, args.shares);
-        SqrtPriceX96 sqrtPriceHat = _sqrtPriceHat();
-        Valuation memory atHat = _valuationAt(sqrtPriceHat);
+        Valuation memory atHat = _valuationAt(holdings, sqrtPriceHat);
         VaultMath.requireWithinDrift(_sqrtPriceLive(), sqrtPriceHat, maxDriftBps);
-        ExitQuote memory charged = accountant.onWithdraw(args.lp, Shares.wrap(args.shares), sharesBefore, atHat);
-        return _settleExit(args, sqrtPriceHat, charged);
+        ExitQuote memory charged = accountant.onWithdraw(args.lp, args.shares, sharesBefore, atHat);
+        return _settleExit(args, holdings, sqrtPriceHat, charged);
     }
 
-    function _emergencyWithdraw(ExitArgs memory args) internal returns (TokenAmounts memory) {
+    function _emergencyWithdraw(ExitArgs memory args, VaultHoldings memory holdings, SqrtPriceX96 sqrtPriceHat)
+        internal
+        returns (TokenAmounts memory)
+    {
         Shares sharesBefore = _requireRedeemable(args.lp, args.shares);
-        SqrtPriceX96 sqrtPriceHat = _sqrtPriceHat();
-        Valuation memory atHat = _valuationAt(sqrtPriceHat);
-        Valuation memory atLive = _valuationAt(_sqrtPriceLive());
-        ExitQuote memory charged =
-            accountant.onEmergencyWithdraw(args.lp, Shares.wrap(args.shares), sharesBefore, atHat, atLive);
-        return _settleExit(args, sqrtPriceHat, charged);
+        Valuation memory atHat = _valuationAt(holdings, sqrtPriceHat);
+        Valuation memory atLive = _valuationAt(holdings, _sqrtPriceLive());
+        ExitQuote memory charged = accountant.onEmergencyWithdraw(args.lp, args.shares, sharesBefore, atHat, atLive);
+        return _settleExit(args, holdings, sqrtPriceHat, charged);
     }
 
-    function _rebalance(RebalanceArgs memory args) internal returns (uint256) {
-        Token1 vaultValueBefore = VaultMath.vaultValueDown(_holdings(), _sqrtPriceHat());
-        _removeAllLiquidity();
-        Token1 swapCost = args.swapParams.amountSpecified == 0 ? Token1.wrap(0) : _swapIdle(args.swapParams);
+    function _rebalance(RebalanceArgs memory args, VaultHoldings memory holdings, SqrtPriceX96 sqrtPriceHat)
+        internal
+        returns (Token1 swapCost)
+    {
+        Token1 vaultValueBefore = VaultMath.vaultValueDown(holdings, sqrtPriceHat);
+        _removeAllLiquidity(holdings.liquidity);
+        if (args.swapParams.amountSpecified != 0) swapCost = _swapIdle(args.swapParams, sqrtPriceHat);
         VaultMath.requireRebalanceCostWithinCap(swapCost, vaultValueBefore, maxRebalanceCostBps);
         tickLower = args.newTickLower;
         tickUpper = args.newTickUpper;
         _reinvestIdle();
         _chargeRebalanceCost(swapCost);
         emit INetVault.Rebalanced(args.newTickLower, args.newTickUpper, swapCost.raw());
-        return swapCost.raw();
     }
 
-    function _syncIndices() internal {
-        uint128 positionLiquidity = liquidity();
-        if (positionLiquidity == 0) return;
+    function _syncIndices(uint128 positionLiquidity) internal returns (SqrtPriceX96 sqrtPriceHat) {
+        if (positionLiquidity == 0) return _sqrtPriceHat();
         (BalanceDelta collected,) = _modifyLiquidity(0);
         TokenAmounts memory fees = _takeToIdle(collected);
-        Token1 collectedFees = VaultMath.amountsValueDown(fees, _sqrtPriceHat());
+        sqrtPriceHat = _sqrtPriceHat();
+        Token1 collectedFees = VaultMath.amountsValueDown(fees, sqrtPriceHat);
         (uint256 lvrInsideNowX128, uint64 secondsInsideNow) = hook.lvrGrowthInside(poolId, tickLower, tickUpper);
         GrowthX128 lvrInsideNow = GrowthX128.wrap(lvrInsideNowX128);
         VaultIndices memory updated = indices;
@@ -272,41 +289,48 @@ contract NetVault is ERC20, INetVaultCore {
         emit INetVault.Deposited(lp, paidIn.amount0, paidIn.amount1, minted.raw(), benchmarkLiquidity);
     }
 
-    function _requireMintable(Shares minted, uint256 minShares) internal pure {
+    function _requireMintable(Shares minted, Shares minShares) internal pure {
         if (minted.isZero()) revert INetVault.ZeroShares();
-        if (minted.raw() < minShares) revert INetVault.Slippage();
+        if (minted < minShares) revert INetVault.Slippage();
     }
 
-    function _requireRedeemable(address lp, uint256 shares) internal view returns (Shares sharesBefore) {
+    function _requireRedeemable(address lp, Shares shares) internal view returns (Shares sharesBefore) {
         sharesBefore = Shares.wrap(balanceOf[lp]);
-        if (shares == 0 || shares > sharesBefore.raw()) revert INetVault.InsufficientShares();
+        if (shares.isZero() || shares > sharesBefore) revert INetVault.InsufficientShares();
     }
 
-    function _valuationAt(SqrtPriceX96 sqrtPrice) internal view returns (Valuation memory) {
-        return Valuation(sqrtPrice, VaultMath.vaultValueDown(_holdings(), sqrtPrice));
-    }
-
-    function _settleExit(ExitArgs memory args, SqrtPriceX96 sqrtPriceHat, ExitQuote memory charged)
+    function _valuationAt(VaultHoldings memory holdings, SqrtPriceX96 sqrtPrice)
         internal
-        returns (TokenAmounts memory paidOut)
+        pure
+        returns (Valuation memory)
     {
-        TokenAmounts memory redeemed = _redeem(Shares.wrap(args.shares));
-        _burn(args.lp, args.shares);
+        return Valuation(sqrtPrice, VaultMath.vaultValueDown(holdings, sqrtPrice));
+    }
+
+    function _settleExit(
+        ExitArgs memory args,
+        VaultHoldings memory holdings,
+        SqrtPriceX96 sqrtPriceHat,
+        ExitQuote memory charged
+    ) internal returns (TokenAmounts memory paidOut) {
+        TokenAmounts memory redeemed = _redeem(holdings, args.shares);
+        _burn(args.lp, args.shares.raw());
         TokenAmounts memory fee = VaultMath.feeInTokensDown(charged.fee, redeemed, sqrtPriceHat);
         _send(curator, fee);
         paidOut = TokenAmounts(redeemed.amount0 - fee.amount0, redeemed.amount1 - fee.amount1);
         _send(args.to, paidOut);
         emit INetVault.ExitFee(args.lp, fee.amount0, fee.amount1, charged.excessOverHurdle, charged.pnlVsHodl);
-        emit INetVault.Withdrawn(args.lp, args.shares, paidOut.amount0, paidOut.amount1);
+        emit INetVault.Withdrawn(args.lp, args.shares.raw(), paidOut.amount0, paidOut.amount1);
     }
 
-    function _redeem(Shares redeemedShares) internal returns (TokenAmounts memory redeemed) {
-        VaultHoldings memory part =
-            VaultMath.redeemedHoldingsDown(_holdings(), redeemedShares, Shares.wrap(totalSupply));
+    function _redeem(VaultHoldings memory holdings, Shares redeemedShares)
+        internal
+        returns (TokenAmounts memory redeemed)
+    {
+        VaultHoldings memory part = VaultMath.redeemedHoldingsDown(holdings, redeemedShares, Shares.wrap(totalSupply));
         redeemed = part.idle;
         if (part.liquidity > 0) {
-            (BalanceDelta removed,) = _modifyLiquidity(-_toLiquidityDelta(part.liquidity));
-            TokenAmounts memory taken = _takeToIdle(removed);
+            TokenAmounts memory taken = _removeLiquidity(part.liquidity);
             redeemed.amount0 += taken.amount0;
             redeemed.amount1 += taken.amount1;
         }
@@ -314,9 +338,9 @@ contract NetVault is ERC20, INetVaultCore {
         idleToken1 -= redeemed.amount1;
     }
 
-    function _swapIdle(SwapParams memory swapParams) internal returns (Token1 cost) {
+    function _swapIdle(SwapParams memory swapParams, SqrtPriceX96 sqrtPriceHat) internal returns (Token1 cost) {
         BalanceDelta swapDelta = poolManager.swap(_poolKey(), swapParams, "");
-        cost = VaultMath.swapCostAtHatUp(swapDelta, _sqrtPriceHat());
+        cost = VaultMath.swapCostAtHatUp(swapDelta, sqrtPriceHat);
         _payFromIdle(VaultMath.amountsOwedByVault(swapDelta));
         _takeToIdle(swapDelta);
     }
@@ -327,16 +351,14 @@ contract NetVault is ERC20, INetVaultCore {
             indices.rebalanceCostPerShare + VaultIdx.rebalanceCostPerShareUp(cost, Shares.wrap(totalSupply));
     }
 
-    function _addLiquidity(address payer, TokenAmounts memory amountsMax)
+    function _addLiquidity(address payer, TokenAmounts memory amountsMax, SqrtPriceX96 sqrtPriceLive)
         internal
         returns (TokenAmounts memory paidIn)
     {
-        bool wasEmpty = liquidity() == 0;
-        uint128 added = _liquidityForAmounts(amountsMax);
+        uint128 added = _liquidityForAmounts(amountsMax, sqrtPriceLive);
         if (added == 0) revert INetVault.ZeroLiquidity();
         (BalanceDelta callerDelta, BalanceDelta feesAccrued) = _modifyLiquidity(_toLiquidityDelta(added));
         if (!hook.registered(poolId, positionKey())) revert INetVault.NotRegistered();
-        if (wasEmpty) _snapshotRange();
         paidIn = VaultMath.amountsPaidIn(callerDelta, feesAccrued);
         if (payer == address(this)) {
             _payFromIdle(paidIn);
@@ -348,19 +370,28 @@ contract NetVault is ERC20, INetVaultCore {
     }
 
     function _reinvestIdle() internal {
-        if (idleToken0 > 0 || idleToken1 > 0) _addLiquidity(address(this), TokenAmounts(idleToken0, idleToken1));
+        TokenAmounts memory idle = TokenAmounts(idleToken0, idleToken1);
+        if (idle.amount0 == 0 && idle.amount1 == 0) return;
+        _addLiquidity(address(this), idle, _sqrtPriceLive());
+        _snapshotRange();
     }
 
-    function _removeAllLiquidity() internal {
-        uint128 positionLiquidity = liquidity();
-        if (positionLiquidity == 0) return;
-        (BalanceDelta removed,) = _modifyLiquidity(-_toLiquidityDelta(positionLiquidity));
-        _takeToIdle(removed);
+    function _removeAllLiquidity(uint128 positionLiquidity) internal {
+        if (positionLiquidity > 0) _removeLiquidity(positionLiquidity);
     }
 
-    function _liquidityForAmounts(TokenAmounts memory amounts) internal view returns (uint128) {
+    function _removeLiquidity(uint128 liquidityRemoved) internal returns (TokenAmounts memory taken) {
+        (BalanceDelta callerDelta,) = _modifyLiquidity(-_toLiquidityDelta(liquidityRemoved));
+        taken = _takeToIdle(callerDelta);
+    }
+
+    function _liquidityForAmounts(TokenAmounts memory amounts, SqrtPriceX96 sqrtPriceLive)
+        internal
+        view
+        returns (uint128)
+    {
         return LiquidityAmounts.getLiquidityForAmounts(
-            _sqrtPriceLive().raw(),
+            sqrtPriceLive.raw(),
             TickMath.getSqrtPriceAtTick(tickLower),
             TickMath.getSqrtPriceAtTick(tickUpper),
             amounts.amount0,
@@ -415,8 +446,8 @@ contract NetVault is ERC20, INetVaultCore {
         if (amounts.amount1 > 0) ERC20(Currency.unwrap(currency1)).safeTransfer(to, amounts.amount1);
     }
 
-    function _holdings() internal view returns (VaultHoldings memory) {
-        return VaultHoldings(tickLower, tickUpper, liquidity(), TokenAmounts(idleToken0, idleToken1));
+    function _holdings(uint128 positionLiquidity) internal view returns (VaultHoldings memory) {
+        return VaultHoldings(tickLower, tickUpper, positionLiquidity, TokenAmounts(idleToken0, idleToken1));
     }
 
     function _sqrtPriceHat() internal view returns (SqrtPriceX96) {
