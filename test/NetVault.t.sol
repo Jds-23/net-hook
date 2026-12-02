@@ -18,6 +18,7 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {INetVault} from "../src/interfaces/INetVault.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 import {Shares} from "../src/types/Units.sol";
@@ -64,7 +65,7 @@ contract NetVaultTest is Test, Deployers {
         );
 
         vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, DRIFT_BPS);
-        accountant = vault.accountant();
+        accountant = NetAccountant(address(vault.accountant()));
         _fund(ALICE);
         _fund(BOB);
     }
@@ -174,17 +175,17 @@ contract NetVaultTest is Test, Deployers {
     function test_vault_sharesNonTransferable() public {
         uint256 sh = _deposit(ALICE, 1e20, 1e20);
         vm.prank(ALICE);
-        vm.expectRevert(NetVault.NonTransferable.selector);
+        vm.expectRevert(INetVault.NonTransferable.selector);
         vault.transfer(BOB, sh);
     }
 
     function test_vault_feesCollectedToIdle() public {
         _deposit(ALICE, 1e20, 1e20);
         _noise(5, 30);
-        assertEq(vault.idle0() + vault.idle1(), 0);
+        assertEq(vault.idleToken0() + vault.idleToken1(), 0);
         _step(1, 0);
         _deposit(BOB, 1e18, 1e18); // sync pokes the position
-        assertGt(vault.idle0() + vault.idle1(), 0, "fees collected");
+        assertGt(vault.idleToken0() + vault.idleToken1(), 0, "fees collected");
     }
 
     /// @dev Equal deposits in one block get equal shares; later deposits are priced at vault value.
@@ -194,7 +195,7 @@ contract NetVaultTest is Test, Deployers {
         assertApproxEqRel(sa, sb, 1e12); // P̂ vs live marking
         _noise(10, 30);
         _step(1, 0);
-        uint256 v = vault.totalValue();
+        uint256 v = vault.totalValueAtHat().raw();
         (uint160 s,) = hook.closeState(id);
         uint256 vA = v * sa / vault.totalSupply();
         (uint256 b0, uint256 b1) = _bal(ALICE);
@@ -458,7 +459,7 @@ contract NetVaultTest is Test, Deployers {
         _deposit(ALICE, 1e20, 1e20);
         SwapParams memory sp;
         vm.prank(ALICE);
-        vm.expectRevert(NetVault.NotCurator.selector);
+        vm.expectRevert(INetVault.NotCurator.selector);
         vault.rebalance(-1000, 1000, sp);
     }
 
@@ -553,7 +554,7 @@ contract NetVaultTest is Test, Deployers {
         }
         assertGt(hits, 0, "accountant immutable patched");
         vm.etch(address(vault), code);
-        assertEq(vault.MAX_REBAL_COST_BPS(), bps);
+        assertEq(vault.maxRebalanceCostBps(), bps);
         assertEq(address(accountant), acc);
     }
 
@@ -565,7 +566,7 @@ contract NetVaultTest is Test, Deployers {
         try vault.rebalance(lo, hi, sp) returns (uint256 cost) {
             return (true, cost, 0);
         } catch (bytes memory e) {
-            assertEq(bytes4(e), NetVault.RebalCostTooHigh.selector, "cap error");
+            assertEq(bytes4(e), INetVault.RebalanceCostTooHigh.selector, "cap error");
             assembly {
                 c := mload(add(e, 36))
                 v := mload(add(e, 68))
@@ -575,10 +576,10 @@ contract NetVaultTest is Test, Deployers {
 
     function test_ctor_rebalCap_bounded() public {
         NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000, DRIFT_BPS);
-        assertEq(v.MAX_REBAL_COST_BPS(), 1000);
-        vm.expectRevert(abi.encodeWithSelector(NetVault.RebalCapTooHigh.selector, uint16(1001)));
+        assertEq(v.maxRebalanceCostBps(), 1000);
+        vm.expectRevert(abi.encodeWithSelector(INetVault.RebalanceCostCapTooHigh.selector, uint16(1001)));
         new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1001, DRIFT_BPS);
-        assertEq(vault.MAX_REBAL_COST_BPS(), 50, "default");
+        assertEq(vault.maxRebalanceCostBps(), 50, "default");
     }
 
     /// @dev Cap 0 forbids any swap loss, but a roll without a swap costs 0 and passes (cost == cap).
@@ -602,7 +603,7 @@ contract NetVaultTest is Test, Deployers {
         _noise(5, 60);
         _step(W, 0);
         _step(1, 0);
-        uint256 tv = vault.totalValue();
+        uint256 tv = vault.totalValueAtHat().raw();
 
         _setCap(0);
         (bool ok, uint256 cost, uint256 value) = _tryRebalance(-1000, 1400, -2e19);
@@ -878,10 +879,10 @@ contract NetVaultTest is Test, Deployers {
 
     function test_ctor_driftCap_bounded() public {
         NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1000);
-        assertEq(v.MAX_DRIFT_BPS(), 1000);
-        vm.expectRevert(NetVault.DriftCapTooHigh.selector);
+        assertEq(v.maxDriftBps(), 1000);
+        vm.expectRevert(abi.encodeWithSelector(INetVault.DriftCapTooHigh.selector, uint16(1001)));
         new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1001);
-        assertEq(vault.MAX_DRIFT_BPS(), 50, "default");
+        assertEq(vault.maxDriftBps(), 50, "default");
     }
 
     /// @dev Exact √p bounds of |p/P̂ − 1| ≤ bps: the largest √p above P̂ and the smallest below (on squares).
@@ -902,9 +903,9 @@ contract NetVaultTest is Test, Deployers {
         assertEq(_withinDrift(DRIFT_BPS), ok, "oracle agrees");
         uint256 sh = vault.balanceOf(ALICE);
         if (!ok) {
-            vm.expectRevert(NetVault.Drift.selector);
+            vm.expectRevert(INetVault.Drift.selector);
             _deposit(BOB, 1e19, 1e19);
-            vm.expectRevert(NetVault.Drift.selector);
+            vm.expectRevert(INetVault.Drift.selector);
             _withdraw(ALICE, sh / 2);
         } else {
             assertGt(_deposit(BOB, 1e19, 1e19), 0);
@@ -937,7 +938,7 @@ contract NetVaultTest is Test, Deployers {
         try vault.deposit(1e19, 1e19, 0) {
             assertTrue(_withinDrift(DRIFT_BPS), "never lenient");
         } catch (bytes memory e) {
-            assertEq(bytes4(e), NetVault.Drift.selector);
+            assertEq(bytes4(e), INetVault.Drift.selector);
             uint256 p = uint256(s) * s * 1e12;
             uint256 q = h * h;
             uint256 b = uint256(DRIFT_BPS) * 1e8; // bps in 1e-12
@@ -965,7 +966,7 @@ contract NetVaultTest is Test, Deployers {
         _step(1, 3e19); // one-sided move of several percent in p
         _step(1, 0);
         assertFalse(_withinDrift(DRIFT_BPS));
-        vm.expectRevert(NetVault.Drift.selector);
+        vm.expectRevert(INetVault.Drift.selector);
         _deposit(BOB, 1e19, 1e19);
         _step(2 * W, 0); // windows close at the new price
         assertTrue(_withinDrift(DRIFT_BPS));
@@ -1002,7 +1003,7 @@ contract NetVaultTest is Test, Deployers {
         for (uint256 k; k < 2; k++) {
             snap = vm.snapshotState();
             _moveTo(TickMath.getSqrtPriceAtTick(k == 0 ? t + 200 : t - 200));
-            vm.expectRevert(NetVault.Drift.selector);
+            vm.expectRevert(INetVault.Drift.selector);
             _withdraw(ALICE, sh);
             feeAtHat = accountant.previewExitFee(ALICE, Shares.wrap(sh)).fee.raw();
             b = _exitPaid(sh, true);
@@ -1030,7 +1031,7 @@ contract NetVaultTest is Test, Deployers {
         assertGt(quote.fee.raw(), 0);
         assertLt(quote.pnlVsHodl, quote.excessOverHurdle, "H binds at P-hat (below E')");
         _moveTo(TickMath.getSqrtPriceAtTick(0)); // live back at the entry price
-        vm.expectRevert(NetVault.Drift.selector);
+        vm.expectRevert(INetVault.Drift.selector);
         _withdraw(ALICE, sh);
         uint256[4] memory b = _exitPaid(sh, true);
         assertGt(

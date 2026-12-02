@@ -16,6 +16,7 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {INetVault} from "../src/interfaces/INetVault.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {INetAccountant} from "../src/interfaces/INetAccountant.sol";
 import {SqrtPriceX96, Shares, Token1} from "../src/types/Units.sol";
@@ -186,8 +187,8 @@ contract NetAccountantTest is Test, Deployers {
         _moveTo(_sHat());
         _exit(ALICE, vault.balanceOf(ALICE), false);
         _push(vault.totalSupply());
-        _push(vault.idle0());
-        _push(vault.idle1());
+        _push(vault.idleToken0());
+        _push(vault.idleToken1());
     }
 
     /// @dev Outcomes of `_scenario` on the base branch (feat/epic14-18-redeploy, before the split), in the
@@ -253,7 +254,7 @@ contract NetAccountantTest is Test, Deployers {
     // ---------------------------------------------------------------- accountant wiring
 
     function test_accountant_createdByVault() public view {
-        NetAccountant acc = vault.accountant();
+        NetAccountant acc = NetAccountant(address(vault.accountant()));
         assertEq(address(acc), vm.computeCreateAddress(address(vault), 1), "CREATE from the vault, nonce 1");
         assertEq(address(acc.vault()), address(vault));
         assertEq(address(acc.hook()), address(hook));
@@ -264,7 +265,7 @@ contract NetAccountantTest is Test, Deployers {
 
     function test_accountant_mutatorsOnlyVault() public {
         _dep(ALICE, 1e20, 1e20);
-        NetAccountant acc = vault.accountant();
+        NetAccountant acc = NetAccountant(address(vault.accountant()));
         SqrtPriceX96 sqrtPriceHat = SqrtPriceX96.wrap(_sHat());
         Shares lpShares = Shares.wrap(vault.balanceOf(ALICE));
         Valuation memory atHat = Valuation(sqrtPriceHat, Token1.wrap(1));

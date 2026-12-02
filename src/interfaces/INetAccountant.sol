@@ -5,32 +5,10 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolId} from "v4-core/src/types/PoolId.sol";
 
 import {NetHook} from "../NetHook.sol";
-import {GrowthX128, SqrtPriceX96, Shares} from "../types/Units.sol";
+import {INetVault} from "./INetVault.sol";
+import {SqrtPriceX96, Shares} from "../types/Units.sol";
 import {AccountState} from "../accounting/LpAccount.sol";
 import {ExitQuote, PnlSinceEntry, Valuation} from "../accounting/ExitFee.sol";
-
-/// @notice The NetVault state the accountant reads (public getters of NetVault).
-interface INetVaultState {
-    /// @dev The vault's per-share indices (`VaultIndices`) as booked at its last sync.
-    function idx()
-        external
-        view
-        returns (
-            GrowthX128 feesPerShare,
-            GrowthX128 lvrPerShare,
-            uint256 liquiditySecondsPerShareX64,
-            GrowthX128 rebalanceCostPerShare
-        );
-    function liquidity() external view returns (uint128);
-    function tickLower() external view returns (int24);
-    function tickUpper() external view returns (int24);
-    function totalSupply() external view returns (uint256);
-    function balanceOf(address) external view returns (uint256);
-    function positionKey() external view returns (bytes32);
-    function lvrInsideSnapX128() external view returns (uint256);
-    function secondsInsideSnap() external view returns (uint64);
-    function totalValue() external view returns (uint256);
-}
 
 /// @title INetAccountant
 /// @notice Per-LP accounts of one NetVault (spec §2.5): open / top-up on deposit, exit fee on withdraw, and
@@ -39,7 +17,7 @@ interface INetVaultState {
 interface INetAccountant {
     error NotVault();
 
-    function vault() external view returns (INetVaultState);
+    function vault() external view returns (INetVault);
     function poolManager() external view returns (IPoolManager);
     function hook() external view returns (NetHook);
     function poolId() external view returns (PoolId);

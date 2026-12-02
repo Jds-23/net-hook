@@ -20,6 +20,7 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {INetVault} from "../src/interfaces/INetVault.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 import {Shares} from "../src/types/Units.sol";
@@ -79,7 +80,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
         vault = new NetVault(manager, hook, key, CURATOR, PERF, -2000, 2000, 50, 50);
-        accountant = vault.accountant();
+        accountant = NetAccountant(address(vault.accountant()));
         for (uint256 i; i < 2; i++) {
             MockERC20(Currency.unwrap(currency0)).transfer(lps[i], 1e26);
             MockERC20(Currency.unwrap(currency1)).transfer(lps[i], 1e26);
@@ -223,7 +224,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         uint160 h = _sHat();
         uint256 p = uint256(s) * s * 10_000;
         uint256 q = uint256(h) * h;
-        uint256 b = vault.MAX_DRIFT_BPS();
+        uint256 b = vault.maxDriftBps();
         return p <= q * (10_000 + b) && p >= q * (10_000 - b);
     }
 
@@ -304,7 +305,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     function _chargedPnlVsHodl() internal returns (int256 pnlVsHodl) {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i = logs.length; i > 0; i--) {
-            if (logs[i - 1].emitter == address(vault) && logs[i - 1].topics[0] == NetVault.ExitFee.selector) {
+            if (logs[i - 1].emitter == address(vault) && logs[i - 1].topics[0] == INetVault.ExitFee.selector) {
                 (,,, pnlVsHodl) = abi.decode(logs[i - 1].data, (uint256, uint256, int256, int256));
                 return pnlVsHodl;
             }
@@ -414,8 +415,8 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     }
 
     function invariant_vaultSolvent() public view {
-        assertGe(currency0.balanceOf(address(vault)), vault.idle0());
-        assertGe(currency1.balanceOf(address(vault)), vault.idle1());
+        assertGe(currency0.balanceOf(address(vault)), vault.idleToken0());
+        assertGe(currency1.balanceOf(address(vault)), vault.idleToken1());
         assertEq(vault.balanceOf(lps[0]) + vault.balanceOf(lps[1]), vault.totalSupply());
         if (vault.totalSupply() == 0) assertEq(vault.liquidity(), 0);
     }

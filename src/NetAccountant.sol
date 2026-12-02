@@ -11,7 +11,8 @@ import {NetHook} from "./NetHook.sol";
 import {LvrMath} from "./libraries/LvrMath.sol";
 import {VaultIdx, VaultIndices} from "./libraries/VaultIdx.sol";
 import {Token1, GrowthX128, SqrtPriceX96, Shares, ProRata} from "./types/Units.sol";
-import {INetAccountant, INetVaultState} from "./interfaces/INetAccountant.sol";
+import {INetAccountant} from "./interfaces/INetAccountant.sol";
+import {INetVault} from "./interfaces/INetVault.sol";
 import {AccountState, Accruals, BenchmarkIndices, LpAccount} from "./accounting/LpAccount.sol";
 import {ExitFee, ExitQuote, MeterSnapshot, PnlSinceEntry, Redemption, Valuation} from "./accounting/ExitFee.sol";
 
@@ -27,7 +28,7 @@ contract NetAccountant is INetAccountant {
     using StateLibrary for IPoolManager;
     using LpAccount for AccountState;
 
-    INetVaultState public immutable vault;
+    INetVault public immutable vault;
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
     PoolId public immutable poolId;
@@ -44,7 +45,7 @@ contract NetAccountant is INetAccountant {
     }
 
     constructor(IPoolManager poolManager_, NetHook hook_, PoolId poolId_, uint16 perfBps_) {
-        vault = INetVaultState(msg.sender);
+        vault = INetVault(msg.sender);
         poolManager = poolManager_;
         hook = hook_;
         poolId = poolId_;
@@ -181,7 +182,7 @@ contract NetAccountant is INetAccountant {
         Shares lpShares = Shares.wrap(vault.balanceOf(lp));
         if (!account.isOpen() || redeemed.isZero() || redeemed > lpShares) return q;
         (PnlSinceEntry memory pnl, Token1 uncollectedFees) = _pendingExit(account, lpShares);
-        Valuation memory atHat = Valuation(_sqrtPriceHat(), Token1.wrap(vault.totalValue()) + uncollectedFees);
+        Valuation memory atHat = Valuation(_sqrtPriceHat(), vault.totalValueAtHat() + uncollectedFees);
         Redemption memory redemption = Redemption(redeemed, lpShares, Shares.wrap(vault.totalSupply()));
         return ExitFee.quote(pnl, account.hurdleCarry, account.principal, atHat, redemption, perfBps);
     }
@@ -225,7 +226,7 @@ contract NetAccountant is INetAccountant {
     /// @dev The vault's per-share indices as booked at its last sync.
     function _bookedVaultIndices() internal view returns (VaultIndices memory booked) {
         (booked.feesPerShare, booked.lvrPerShare, booked.liquiditySecondsPerShareX64, booked.rebalanceCostPerShare) =
-            vault.idx();
+            vault.indices();
     }
 
     /// @dev The vault's indices as a sync now would leave them, and the token1 value (at P̂) of the fees
@@ -245,10 +246,10 @@ contract NetAccountant is INetAccountant {
     ///      seconds inside since the vault's range snapshots.
     function _accrueSinceSync(VaultIndices memory booked, VaultRange memory range, Token1 collectedFees) internal view {
         (uint256 lvrInsideX128, uint64 secondsInside) = hook.lvrGrowthInside(poolId, range.tickLower, range.tickUpper);
-        GrowthX128 lvrInsideGrowth = GrowthX128.wrap(lvrInsideX128) - GrowthX128.wrap(vault.lvrInsideSnapX128());
+        GrowthX128 lvrInsideGrowth = GrowthX128.wrap(lvrInsideX128) - vault.lvrInsideSnapshot();
         // Intended wrap: secondsInside is a wrapping inside-growth value; the difference is the growth since the sync.
         unchecked {
-            secondsInside -= vault.secondsInsideSnap();
+            secondsInside -= vault.secondsInsideSnapshot();
         }
         VaultIdx.accrue(booked, collectedFees, lvrInsideGrowth, secondsInside, range.liquidity, range.totalSupply);
     }
