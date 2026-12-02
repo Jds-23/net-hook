@@ -31,6 +31,7 @@ contract NetVaultTest is Test, Deployers {
 
     NetHook hook;
     NetVault vault;
+    NetAccountant accImpl;
     PoolId id;
     uint32 constant W = 600;
     int24 constant VLO = -2000;
@@ -59,7 +60,8 @@ contract NetVaultTest is Test, Deployers {
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
 
-        vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, DRIFT_BPS);
+        accImpl = new NetAccountant(manager, hook);
+        vault = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, DRIFT_BPS, accImpl);
         _fund(ALICE);
         _fund(BOB);
     }
@@ -93,8 +95,9 @@ contract NetVaultTest is Test, Deployers {
     function _step(uint32 dt, int256 amount) internal {
         vm.roll(block.number + 1);
         vm.warp(block.timestamp + dt);
-        if (amount != 0) swap(key, amount > 0, -(amount > 0 ? amount : -amount), "");
-        else {
+        if (amount != 0) {
+            swap(key, amount > 0, -(amount > 0 ? amount : -amount), "");
+        } else {
             modifyLiquidityRouter.modifyLiquidity(
                 key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 0, salt: 0}), ""
             );
@@ -312,7 +315,7 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_exit_neverInRange_paysZero() public {
-        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000, REBAL_BPS, DRIFT_BPS);
+        NetVault v2 = new NetVault(manager, hook, key, CURATOR, 3000, 20000, 22000, REBAL_BPS, DRIFT_BPS, accImpl);
         vm.startPrank(ALICE);
         MockERC20(Currency.unwrap(currency0)).approve(address(v2), type(uint256).max);
         MockERC20(Currency.unwrap(currency1)).approve(address(v2), type(uint256).max);
@@ -530,7 +533,7 @@ contract NetVaultTest is Test, Deployers {
     ///      The new runtime's `accountant` immutable is pointed back at the vault's own accountant (#32).
     function _setCap(uint16 bps) internal {
         address acc = address(vault.accountant());
-        NetVault tmp = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps, DRIFT_BPS);
+        NetVault tmp = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, bps, DRIFT_BPS, accImpl);
         bytes memory code = address(tmp).code;
         bytes20 from = bytes20(address(tmp.accountant()));
         uint256 hits;
@@ -568,10 +571,10 @@ contract NetVaultTest is Test, Deployers {
     }
 
     function test_ctor_rebalCap_bounded() public {
-        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000, DRIFT_BPS);
+        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1000, DRIFT_BPS, accImpl);
         assertEq(v.MAX_REBAL_COST_BPS(), 1000);
         vm.expectRevert(abi.encodeWithSelector(NetVault.RebalCapTooHigh.selector, uint16(1001)));
-        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1001, DRIFT_BPS);
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, 1001, DRIFT_BPS, accImpl);
         assertEq(vault.MAX_REBAL_COST_BPS(), 50, "default");
     }
 
@@ -796,7 +799,9 @@ contract NetVaultTest is Test, Deployers {
         (, uint256 fee1) = _exit(ALICE, sa * 2 / 5);
         assertEq(fee1, 0, "under water: no fee");
         uint256 saRem = vault.balanceOf(ALICE);
-        assertEq(vault.accountant().getLp(ALICE).hwmCarry, (carryBefore * saRem + sa - 1) / sa, "carry scaled, rounded up");
+        assertEq(
+            vault.accountant().getLp(ALICE).hwmCarry, (carryBefore * saRem + sa - 1) / sa, "carry scaled, rounded up"
+        );
         _recover(120);
         uint256 sb = vault.balanceOf(BOB);
         (, uint256 feeA) = _exit(ALICE, saRem);
@@ -854,10 +859,10 @@ contract NetVaultTest is Test, Deployers {
     // ---------------------------------------------------------------- #24: drift guard (live price vs P̂)
 
     function test_ctor_driftCap_bounded() public {
-        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1000);
+        NetVault v = new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1000, accImpl);
         assertEq(v.MAX_DRIFT_BPS(), 1000);
         vm.expectRevert(NetVault.DriftCapTooHigh.selector);
-        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1001);
+        new NetVault(manager, hook, key, CURATOR, 2000, VLO, VHI, REBAL_BPS, 1001, accImpl);
         assertEq(vault.MAX_DRIFT_BPS(), 50, "default");
     }
 

@@ -15,6 +15,7 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 import {HookMiner} from "v4-periphery/test/shared/HookMiner.sol";
 
 import {NetHook} from "../src/NetHook.sol";
+import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetVault} from "../src/NetVault.sol";
 
 /// @notice Testnet deployment (default: Unichain Sepolia, chain 1301): NetHook at a mined address, two
@@ -61,12 +62,17 @@ contract Deploy is Script {
         o.hook = NetHook(want);
         _tokensAndRouters(o);
         PoolKey memory key = _pool(o);
-        o.vault = new NetVault(o.pm, o.hook, key, msg.sender, 2000, -2000, 2000, 50, 50);
+        _vault(o, key);
         o.t0.approve(address(o.vault), type(uint256).max);
         o.t1.approve(address(o.vault), type(uint256).max);
         o.vault.deposit(1e20, 1e20, 0);
         vm.stopBroadcast();
         _log(o);
+    }
+
+    function _vault(Out memory o, PoolKey memory key) internal {
+        NetAccountant accImpl = new NetAccountant(o.pm, o.hook);
+        o.vault = new NetVault(o.pm, o.hook, key, msg.sender, 2000, -2000, 2000, 50, 50, accImpl);
     }
 
     function _mine(bytes memory args) internal view returns (address, bytes32) {
@@ -100,9 +106,10 @@ contract Deploy is Script {
             hooks: IHooks(address(o.hook))
         });
         o.pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
-        o.lpRouter.modifyLiquidity(
-            key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
-        );
+        o.lpRouter
+            .modifyLiquidity(
+                key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
+            );
     }
 
     function _log(Out memory o) internal view {

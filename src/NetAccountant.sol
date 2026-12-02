@@ -11,6 +11,7 @@ import {NetHook} from "./NetHook.sol";
 import {LvrMath} from "./libraries/LvrMath.sol";
 import {NetMath} from "./libraries/NetMath.sol";
 import {Idx, VaultIdx} from "./libraries/VaultIdx.sol";
+import {CloneArgs} from "./libraries/CloneArgs.sol";
 
 /// @dev The NetVault state the accountant reads (all public getters of NetVault).
 interface INetVaultState {
@@ -30,7 +31,8 @@ interface INetVaultState {
 /// @notice Per-LP fee accounting of one NetVault (spec §2.5: "per LP account, never per position"): each
 ///         LP's benchmark, HODL cap and high-water mark, the exit fee and the preview views. Split out of
 ///         NetVault (#32) for EIP-170; the rules, rounding and order of operations are the vault's.
-/// @dev Deployed by the NetVault constructor (CREATE from the vault, nonce 1). Only the vault mutates
+/// @dev One implementation per (pool manager, hook); each vault runs a Solady clone of it with immutable
+///      args `abi.encodePacked(vault, id, perfBps)`, created by the vault (CREATE from the vault, nonce 1). Only the vault mutates
 ///      accounts, at the same point of its flow where the vault booked them before the split (after its
 ///      `_sync`, before shares or liquidity change on exit, after the mint on deposit). Vault state is read
 ///      through the vault's getters at call time; what the vault would see differently mid-flow (shares
@@ -43,11 +45,13 @@ contract NetAccountant {
     uint256 internal constant Q64 = 1 << 64;
     uint256 internal constant H_DUST_DIV = 1_000_000; // as the hook: H_DUST = deposited value / 1e6
 
-    INetVaultState public immutable vault;
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
-    PoolId public immutable id;
-    uint16 public immutable perfBps;
+
+    // Clone args layout: vault (20) | id (32) | perfBps (2).
+    uint256 internal constant ARG_VAULT = 0;
+    uint256 internal constant ARG_ID = 20;
+    uint256 internal constant ARG_PERF = 52;
 
     /// @dev Per-LP account (spec §2.2 Account), crystallised at every change of the LP's shares.
     struct Lp {
@@ -72,16 +76,26 @@ contract NetAccountant {
 
     mapping(address => Lp) internal lps;
 
-    constructor(IPoolManager _poolManager, NetHook _hook, PoolId _id, uint16 _perfBps) {
-        vault = INetVaultState(msg.sender);
+    /// @dev Implementation only; vaults use clones of it (see the contract notice).
+    constructor(IPoolManager _poolManager, NetHook _hook) {
         poolManager = _poolManager;
         hook = _hook;
-        id = _id;
-        perfBps = _perfBps;
+    }
+
+    function vault() public view returns (INetVaultState) {
+        return INetVaultState(CloneArgs.addr(ARG_VAULT));
+    }
+
+    function id() public view returns (PoolId) {
+        return PoolId.wrap(CloneArgs.word(ARG_ID));
+    }
+
+    function perfBps() public view returns (uint16) {
+        return CloneArgs.u16(ARG_PERF);
     }
 
     modifier onlyVault() {
-        if (msg.sender != address(vault)) revert NotVault();
+        if (msg.sender != address(vault())) revert NotVault();
         _;
     }
 
@@ -180,34 +194,34 @@ contract NetAccountant {
     }
 
     function _ctx() internal view returns (Ctx memory c) {
-        c.supply = vault.totalSupply();
-        c.l = vault.liquidity();
-        c.lo = vault.tickLower();
-        c.hi = vault.tickUpper();
+        c.supply = vault().totalSupply();
+        c.l = vault().liquidity();
+        c.lo = vault().tickLower();
+        c.hi = vault().tickUpper();
     }
 
     function _idx() internal view returns (Idx memory x) {
-        (x.fee, x.lvr, x.lsec, x.cost) = vault.idx();
+        (x.fee, x.lvr, x.lsec, x.cost) = vault().idx();
     }
 
     function _sHat() internal view returns (uint160 s) {
-        (s,) = hook.closeState(id);
+        (s,) = hook.closeState(id());
     }
 
     /// @dev The vault's indices as a sync now would leave them (fees from v4's feeGrowthInside).
     function _idxNow(Ctx memory c) internal view returns (Idx memory x, uint256 fv) {
         x = _idx();
         if (c.l == 0) return (x, 0);
-        (, uint256 f0Last, uint256 f1Last) = poolManager.getPositionInfo(id, vault.positionKey());
-        (uint256 f0, uint256 f1) = poolManager.getFeeGrowthInside(id, c.lo, c.hi);
+        (, uint256 f0Last, uint256 f1Last) = poolManager.getPositionInfo(id(), vault().positionKey());
+        (uint256 f0, uint256 f1) = poolManager.getFeeGrowthInside(id(), c.lo, c.hi);
         unchecked {
             fv = NetMath.value0(FullMath.mulDiv(f0 - f0Last, c.l, FixedPoint128.Q128), _sHat(), false)
                 + FullMath.mulDiv(f1 - f1Last, c.l, FixedPoint128.Q128);
         }
-        (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id, c.lo, c.hi);
+        (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id(), c.lo, c.hi);
         unchecked {
-            lvrIn -= vault.lvrInsideSnapX128();
-            secIn -= vault.secondsInsideSnap();
+            lvrIn -= vault().lvrInsideSnapX128();
+            secIn -= vault().secondsInsideSnap();
         }
         VaultIdx.accrue(x, fv, lvrIn, secIn, c.l, c.supply);
     }
@@ -221,9 +235,9 @@ contract NetAccountant {
     }
 
     function _bench() internal view returns (Bench memory b) {
-        (b.lvrGlobal,) = hook.growth(id);
+        (b.lvrGlobal,) = hook.growth(id());
         unchecked {
-            b.phiFee = hook.phiGNow(id) + b.lvrGlobal;
+            b.phiFee = hook.phiGNow(id()) + b.lvrGlobal;
         }
     }
 
@@ -258,8 +272,8 @@ contract NetAccountant {
     }
 
     function _exitState(Lp memory p, Ctx memory c) internal view returns (Exit memory e) {
-        NetHook.Meter memory m = hook.getMeter(id);
-        (e.s, e.rate) = hook.closeState(id);
+        NetHook.Meter memory m = hook.getMeter(id());
+        (e.s, e.rate) = hook.closeState(id());
         e.W = m.window;
         e.tau = m.lastTs - uint256(m.windowId) * e.W;
         e.hold = m.lastTs - uint256(p.entryTs);
@@ -310,7 +324,7 @@ contract NetAccountant {
     function pendingPnlSinceEntry(address lp) public view returns (PnlSinceEntry memory t) {
         Lp memory p = lps[lp];
         if (p.entryTs == 0) return t;
-        uint256 sh = vault.balanceOf(lp);
+        uint256 sh = vault().balanceOf(lp);
         Ctx memory c = _ctx();
         (Idx memory x,) = _idxNow(c);
         _checkpoint(p, x, _bench(), sh);
@@ -341,7 +355,7 @@ contract NetAccountant {
     ///        brings none and the old carry is not diluted by the new shares.
     function _merge(Lp memory p, uint256 shOld) internal view {
         _checkpoint(p, _idx(), _bench(), shOld);
-        NetHook.Meter memory m = hook.getMeter(id);
+        NetHook.Meter memory m = hook.getMeter(id());
         if (m.lastTs - uint256(p.entryTs) < hook.minHold(m.window)) return;
         if (p.benchmarkFeesAcc > p.benchmarkLvrAcc) p.hwmCarry += p.benchmarkFeesAcc - p.benchmarkLvrAcc;
         p.benchmarkFeesAcc = 0;
@@ -370,7 +384,7 @@ contract NetAccountant {
         uint256 dep = NetMath.value0(p.x0Dep, sqrtPrice, true) + p.y0Dep;
         hodlPnl = int256(FullMath.mulDiv(vaultValue, sharesBefore, c.supply)) - int256(dep); // P&L vs HODL, per LP
         fee = NetMath.perfFee(
-            excess, hodlPnl, p.hwmCarry, perfBps, uint128(shares), uint128(sharesBefore), dep / H_DUST_DIV
+            excess, hodlPnl, p.hwmCarry, perfBps(), uint128(shares), uint128(sharesBefore), dep / H_DUST_DIV
         );
     }
 
@@ -378,13 +392,13 @@ contract NetAccountant {
     ///         split over the withdrawn tokens. Uses the meter's last touch, as the exit does.
     function previewExitFee(address lp, uint256 shares) external view returns (uint256 fee, int256 excess, int256 h) {
         Lp memory p = lps[lp];
-        uint256 sh = vault.balanceOf(lp);
+        uint256 sh = vault().balanceOf(lp);
         if (p.entryTs == 0 || shares == 0 || shares > sh) return (0, 0, 0);
         Ctx memory c = _ctx();
         (Idx memory x, uint256 fv) = _idxNow(c);
         _checkpoint(p, x, _bench(), sh);
         PnlSinceEntry memory t = _pnlSinceEntry(p, c, sh);
-        return _exitFeeAt(shares, sh, _sHat(), vault.totalValue() + fv, p, c, t);
+        return _exitFeeAt(shares, sh, _sHat(), vault().totalValue() + fv, p, c, t);
     }
 
     /// @dev Partial exit (#22, spec §2.5 "HWM carry across partial withdrawals"): keep fraction `keep`/`all`

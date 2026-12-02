@@ -22,6 +22,7 @@ import {NetHook} from "./NetHook.sol";
 import {NetMath} from "./libraries/NetMath.sol";
 import {Idx, VaultIdx} from "./libraries/VaultIdx.sol";
 import {NetAccountant} from "./NetAccountant.sol";
+import {LibClone} from "solady/utils/LibClone.sol";
 
 /// @title NetVault (phase 3: per-LP accounts)
 /// @notice A curated vault holding one v4 range on a Net pool. LPs hold non-transferable shares. Each LP
@@ -99,7 +100,8 @@ contract NetVault is ERC20, IUnlockCallback {
         int24 _tickLower,
         int24 _tickUpper,
         uint16 _maxRebalCostBps,
-        uint16 _maxDriftBps
+        uint16 _maxDriftBps,
+        NetAccountant _accountantImpl
     ) ERC20("Net vault share", "NETV", 18) {
         if (key_.currency0.isAddressZero()) revert NativeUnsupported();
         if (_perfBps > _hook.MAX_PERF_BPS()) revert NetHook.PerfTooHigh(_perfBps);
@@ -121,7 +123,8 @@ contract NetVault is ERC20, IUnlockCallback {
         tickSpacing = key_.tickSpacing;
         tickLower = _tickLower;
         tickUpper = _tickUpper;
-        accountant = new NetAccountant(_poolManager, _hook, id, _perfBps);
+        accountant =
+            NetAccountant(LibClone.clone(address(_accountantImpl), abi.encodePacked(address(this), id, _perfBps)));
     }
 
     // ================================================================== shares are not transferable

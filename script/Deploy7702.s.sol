@@ -19,6 +19,7 @@ import {ERC20} from "solmate/src/tokens/ERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {NetAccountant} from "../src/NetAccountant.sol";
 import {BatchExecutor} from "./BatchExecutor.sol";
 
 /// @notice Same deployment as Deploy.s.sol, sent as EIP-7702 batches from an EOA delegated to
@@ -56,6 +57,7 @@ contract Deploy7702 is Script {
         address t1;
         address lpRouter;
         address swapRouter;
+        address accountantImpl;
         address vault;
         address accountant; // created by the vault constructor (CREATE, nonce 1)
         PoolKey key;
@@ -112,6 +114,7 @@ contract Deploy7702 is Script {
             tickSpacing: 10,
             hooks: IHooks(p.hook)
         });
+        p.accountantImpl = _c2(_salt(p, "accountantImpl"), _accountantImplCode(p));
         p.vault = _c2(_salt(p, "vault"), _vaultCode(p));
         p.accountant = vm.computeCreateAddress(p.vault, 1);
     }
@@ -163,10 +166,25 @@ contract Deploy7702 is Script {
         return abi.encodePacked(type(PoolSwapTest).creationCode, abi.encode(p.pm));
     }
 
+    function _accountantImplCode(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(NetAccountant).creationCode, abi.encode(p.pm, p.hook));
+    }
+
     function _vaultCode(Plan memory p) internal pure returns (bytes memory) {
         return abi.encodePacked(
             type(NetVault).creationCode,
-            abi.encode(p.pm, p.hook, p.key, p.eoa, uint16(2000), int24(-2000), int24(2000), uint16(50), uint16(50))
+            abi.encode(
+                p.pm,
+                p.hook,
+                p.key,
+                p.eoa,
+                uint16(2000),
+                int24(-2000),
+                int24(2000),
+                uint16(50),
+                uint16(50),
+                p.accountantImpl
+            )
         );
     }
 
@@ -207,8 +225,9 @@ contract Deploy7702 is Script {
 
     /// @dev Vault, then the EOA's setup: mint, approvals, pool init, background liquidity, first deposit.
     function _batchB(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
-        c = new BatchExecutor.Call[](12);
+        c = new BatchExecutor.Call[](13);
         uint256 i;
+        c[i++] = _create(_salt(p, "accountantImpl"), _accountantImplCode(p));
         c[i++] = _create(_salt(p, "vault"), _vaultCode(p));
         c[i++] = _call(p.t0, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
         c[i++] = _call(p.t1, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));

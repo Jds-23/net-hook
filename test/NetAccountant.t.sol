@@ -26,6 +26,7 @@ contract NetAccountantTest is Test, Deployers {
 
     NetHook hook;
     NetVault vault;
+    NetAccountant accImpl;
     PoolId id;
     uint32 constant W = 600;
     address constant CURATOR = address(0xC0FFEE);
@@ -50,7 +51,8 @@ contract NetAccountantTest is Test, Deployers {
         modifyLiquidityRouter.modifyLiquidity(
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
-        vault = new NetVault(manager, hook, key, CURATOR, 2000, -2000, 2000, 50, 50);
+        accImpl = new NetAccountant(manager, hook);
+        vault = new NetVault(manager, hook, key, CURATOR, 2000, -2000, 2000, 50, 50, accImpl);
         _fund(ALICE);
         _fund(BOB);
     }
