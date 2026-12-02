@@ -343,7 +343,9 @@ async function runPrepare({ pub, curator, lp }: RunContext, guard: Guard) {
     const key = demoPoolKey(p.token0, p.token1)
     const [sym0, sym1] = await Promise.all(
       [key.currency0, key.currency1].map((address) =>
-        readContract(pub, { address, abi: erc20Abi, functionName: 'symbol' }),
+        retry(() =>
+          readContract(pub, { address, abi: erc20Abi, functionName: 'symbol', blockNumber: r.blockNumber }),
+        ),
       ),
     )
     guard()

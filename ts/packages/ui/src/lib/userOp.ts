@@ -20,6 +20,7 @@ const CALL_GAS_MULTIPLIER = 2n
 const RETRYABLE = [
   'Invalid Smart Account nonce used for User Operation.',
   'The Paymaster contract has not been deployed.',
+  "rejected by EntryPoint's `simulateValidation`",
 ]
 const retryable = (e: unknown) => RETRYABLE.some((m) => String((e as Error)?.message ?? e).includes(m))
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
