@@ -1,4 +1,4 @@
-import type { Address, Hex } from 'viem'
+import { type Address, encodeAbiParameters, type Hex, keccak256, zeroAddress } from 'viem'
 import { unichainSepolia } from 'viem/chains'
 
 export type Deployment = {
@@ -70,7 +70,8 @@ export const superseded = [
     vault: '0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e',
     poolId: '0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30',
     deployBlock: 68946994n,
-    reason: 'time parameters were constants; new hook takes them and an admin for setFeeWindow in its constructor',
+    reason:
+      'time parameters were constants; new hook takes them and an admin for setFeeWindow in its constructor',
   },
   {
     date: '2026-11-23',
@@ -105,4 +106,84 @@ export type PoolKey = {
 /** The v4 pool key of the deployment's pool. */
 export function poolKey(d: Deployment): PoolKey {
   return { currency0: d.token0, currency1: d.token1, fee: d.fee, tickSpacing: d.tickSpacing, hooks: d.hook }
+}
+
+/** `DemoPoolFactory` on Unichain Sepolia; zero until deployed. */
+export const DEMO_POOL_FACTORY: Address = zeroAddress
+
+/** Contracts and parameters of the browser demo (mirrors `script/Demo.s.sol`). */
+export type DemoDeployment = {
+  chainId: number
+  poolManager: Address
+  /** Fast demo `NetHook` (30 s windows, 60 s min hold). */
+  hook: Address
+  vaultFactory: Address
+  /** v4 `PoolModifyLiquidityTest`. */
+  lpRouter: Address
+  /** v4 `PoolSwapTest`. */
+  swapRouter: Address
+  stateView: Address
+  quoter: Address
+  demoPoolFactory: Address
+  fee: number
+  tickSpacing: number
+  perfBps: number
+  range: readonly [number, number]
+  rebalanceRange: readonly [number, number]
+  maxRebalCostBps: number
+  maxDriftBps: number
+  lpAmount: bigint
+  roundAmount: bigint
+  rounds: number
+  /** Rounds played before the curator rebalances. */
+  rebalanceAfter: number
+}
+
+export const demoDeployments = {
+  [unichainSepolia.id]: {
+    chainId: unichainSepolia.id,
+    poolManager: '0x00B036B58a818B1BC34d502D3fE730Db729e62AC',
+    hook: '0xfAbB22D16e426bD5eD882f9eFA9F00EF15a29f80',
+    vaultFactory: '0x0A97FfFd978478af76CcE3Ecd512653101AC047b',
+    lpRouter: '0xFe49fdA2164B9715a79c2313502c328630cE1f17',
+    swapRouter: '0xc222F72a2B318C668eCb00B194bF2D2d9FEb95B3',
+    stateView: deployments[unichainSepolia.id].stateView,
+    quoter: deployments[unichainSepolia.id].quoter,
+    demoPoolFactory: DEMO_POOL_FACTORY,
+    fee: 3000,
+    tickSpacing: 60,
+    perfBps: 2000,
+    range: [-1980, 1980],
+    rebalanceRange: [-960, 960],
+    maxRebalCostBps: 50,
+    maxDriftBps: 50,
+    lpAmount: 1000n * 10n ** 18n,
+    roundAmount: 150n * 10n ** 18n,
+    rounds: 8,
+    rebalanceAfter: 4,
+  },
+} as const satisfies Record<number, DemoDeployment>
+
+/** The Unichain Sepolia demo deployment. */
+export const demoDeployment: DemoDeployment = demoDeployments[unichainSepolia.id]
+
+export function getDemoDeployment(chainId: number): DemoDeployment {
+  const d = (demoDeployments as Record<number, DemoDeployment>)[chainId]
+  if (!d) throw new Error(`no Net demo deployment on chain ${chainId}`)
+  return d
+}
+
+/** The demo pool key of a token pair (`token0` must sort below `token1`). */
+export function demoPoolKey(token0: Address, token1: Address, d: DemoDeployment = demoDeployment): PoolKey {
+  return { currency0: token0, currency1: token1, fee: d.fee, tickSpacing: d.tickSpacing, hooks: d.hook }
+}
+
+/** v4 `PoolId`: keccak256 of the abi-encoded key. */
+export function poolIdOf(key: PoolKey): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [{ type: 'address' }, { type: 'address' }, { type: 'uint24' }, { type: 'int24' }, { type: 'address' }],
+      [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks],
+    ),
+  )
 }

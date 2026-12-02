@@ -1,7 +1,8 @@
-import { type Address, encodeFunctionData, erc20Abi, type Hex, parseAbi } from 'viem'
-import { poolSwapTestAbi } from '../abis.ts'
+import { type Address, encodeFunctionData, erc20Abi, type Hex, parseAbi, zeroHash } from 'viem'
+import { demoPoolFactoryAbi, poolModifyLiquidityTestAbi, poolSwapTestAbi } from '../abis.ts'
 import type { PoolKey } from '../deployments.ts'
-import { netVaultAbi } from '../generated.ts'
+import { netVaultAbi, netVaultFactoryAbi } from '../generated.ts'
+import { MAX_SQRT_PRICE, MIN_SQRT_PRICE } from '../tickMath.ts'
 
 /** One call of a batch, e.g. for a smart account userOp. */
 export type Call = { to: Address; data: Hex }
@@ -114,4 +115,143 @@ export function swapCalls({
     }),
   })
   return calls
+}
+
+/** One `PoolSwapTest` swap without approval. `amountSpecified < 0` is exact input, `> 0` exact output. */
+export function swapCall({
+  router,
+  key,
+  zeroForOne,
+  amountSpecified,
+  sqrtPriceLimitX96 = zeroForOne ? MIN_SQRT_PRICE + 1n : MAX_SQRT_PRICE - 1n,
+}: {
+  router: Address
+  key: PoolKey
+  zeroForOne: boolean
+  amountSpecified: bigint
+  sqrtPriceLimitX96?: bigint
+}) {
+  return {
+    to: router,
+    data: encodeFunctionData({
+      abi: poolSwapTestAbi,
+      functionName: 'swap',
+      args: [
+        key,
+        { zeroForOne, amountSpecified, sqrtPriceLimitX96 },
+        { takeClaims: false, settleUsingBurn: false },
+        '0x',
+      ],
+    }),
+  } satisfies Call
+}
+
+/** One demo market round: sell `amount` token0 exact-in, then buy the same `amount` token0 back exact-out. */
+export function demoRoundCalls({
+  router,
+  key,
+  amount,
+}: {
+  router: Address
+  key: PoolKey
+  amount: bigint
+}): Call[] {
+  return [
+    swapCall({ router, key, zeroForOne: true, amountSpecified: -amount }),
+    swapCall({ router, key, zeroForOne: false, amountSpecified: amount }),
+  ]
+}
+
+export function createPairAndPoolCall({
+  factory,
+  name,
+  hook,
+  lp,
+  curator,
+}: {
+  factory: Address
+  name: string
+  hook: Address
+  lp: Address
+  curator: Address
+}) {
+  return {
+    to: factory,
+    data: encodeFunctionData({
+      abi: demoPoolFactoryAbi,
+      functionName: 'createPairAndPool',
+      args: [name, hook, lp, curator],
+    }),
+  } satisfies Call
+}
+
+export function createVaultCall({
+  factory,
+  key,
+  curator,
+  perfBps,
+  tickLower,
+  tickUpper,
+  maxRebalCostBps,
+  maxDriftBps,
+  salt = zeroHash,
+}: {
+  factory: Address
+  key: PoolKey
+  curator: Address
+  perfBps: number
+  tickLower: number
+  tickUpper: number
+  maxRebalCostBps: number
+  maxDriftBps: number
+  salt?: Hex
+}) {
+  return {
+    to: factory,
+    data: encodeFunctionData({
+      abi: netVaultFactoryAbi,
+      functionName: 'createVault',
+      args: [key, curator, perfBps, tickLower, tickUpper, maxRebalCostBps, maxDriftBps, salt],
+    }),
+  } satisfies Call
+}
+
+/** Curator rebalance to `[tickLower, tickUpper)`; without `swap` it moves the range only. */
+export function rebalanceCall({
+  vault,
+  tickLower,
+  tickUpper,
+  swap = { zeroForOne: true, amountSpecified: 0n, sqrtPriceLimitX96: 0n },
+}: {
+  vault: Address
+  tickLower: number
+  tickUpper: number
+  swap?: { zeroForOne: boolean; amountSpecified: bigint; sqrtPriceLimitX96: bigint }
+}) {
+  return {
+    to: vault,
+    data: encodeFunctionData({
+      abi: netVaultAbi,
+      functionName: 'rebalance',
+      args: [tickLower, tickUpper, swap],
+    }),
+  } satisfies Call
+}
+
+export const FULL_RANGE_TICK = 887220
+
+/** Zero-liquidity full-range touch through `PoolModifyLiquidityTest`, so the hook closes a due window. */
+export function pokeCall({ router, key }: { router: Address; key: PoolKey }) {
+  return {
+    to: router,
+    data: encodeFunctionData({
+      abi: poolModifyLiquidityTestAbi,
+      functionName: 'modifyLiquidity',
+      args: [
+        key,
+        { tickLower: -FULL_RANGE_TICK, tickUpper: FULL_RANGE_TICK, liquidityDelta: 0n, salt: zeroHash },
+        '0x',
+      ],
+    }),
+  } satisfies Call
 }
