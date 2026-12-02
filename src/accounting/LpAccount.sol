@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Token1, GrowthX128, SqrtPriceX96, Shares} from "../types/Units.sol";
+import {FullMath} from "v4-core/src/libraries/FullMath.sol";
+
+import {Token1, GrowthX128, SqrtPriceX96, Shares, ProRata} from "../types/Units.sol";
 
 // ====================================================================== account layout (spec §2.5)
 
@@ -85,9 +87,8 @@ struct Accruals {
 ///      struct and committed by one `crystallise`. Writing a total and then overwriting it (e.g. 0 → x → 0)
 ///      costs a 20k SSTORE for nothing: a naive "checkpoint, then zero" top-up measured +43.7k gas.
 library LpAccount {
-    error NotImplemented();
-
     uint256 internal constant Q64 = 1 << 64;
+    uint256 internal constant Q96 = 1 << 96;
 
     /// @notice Whether the account is open (has an entry timestamp).
     function isOpen(AccountState storage account) internal view returns (bool) {
@@ -100,10 +101,10 @@ library LpAccount {
     function open(AccountState storage account, VaultIndices memory vaultNow, BenchmarkIndices memory benchmarkNow)
         internal
     {
-        account;
-        vaultNow;
-        benchmarkNow;
-        revert NotImplemented();
+        // casting to 'uint32' is safe because block.timestamp < 2^32 until the year 2106
+        // forge-lint: disable-next-line(unsafe-typecast)
+        account.entryTimestamp = uint32(block.timestamp);
+        _moveSnapshots(account, vaultNow, benchmarkNow);
     }
 
     /// @notice The account's totals if it were checkpointed now at `lpShares` shares; writes nothing.
@@ -122,12 +123,24 @@ library LpAccount {
         BenchmarkIndices memory benchmarkNow,
         Shares lpShares
     ) internal view returns (Accruals memory accrued) {
-        account;
-        vaultNow;
-        benchmarkNow;
-        lpShares;
-        accrued;
-        revert NotImplemented();
+        VaultSide storage vault = account.vault;
+        BenchmarkSide storage benchmark = account.benchmark;
+        uint256 shares = lpShares.raw();
+        uint128 benchmarkLiquidity = benchmark.liquidity; // ℓ_f
+
+        accrued.vaultFees = vault.fees + (vaultNow.feesPerShare - vault.feesPerShareSnapshot).mulDown(shares);
+        accrued.vaultLvr = vault.lvr + (vaultNow.lvrPerShare - vault.lvrPerShareSnapshot).mulUp(shares);
+        accrued.vaultLiquiditySeconds = vault.liquiditySeconds
+            + _liquiditySecondsUp(
+                vaultNow.liquiditySecondsPerShareX64, vault.liquiditySecondsPerShareX64Snapshot, shares
+            );
+        accrued.rebalanceCost =
+            vault.rebalanceCost + (vaultNow.rebalanceCostPerShare - vault.rebalanceCostPerShareSnapshot).mulUp(shares);
+
+        accrued.benchmarkFees =
+            benchmark.fees + (benchmarkNow.feeIndex - benchmark.feeIndexSnapshot).mulUp(benchmarkLiquidity);
+        accrued.benchmarkLvr =
+            benchmark.lvr + (benchmarkNow.lvrIndex - benchmark.lvrIndexSnapshot).mulUp(benchmarkLiquidity);
     }
 
     /// @notice Store `accrued` as the account's totals and move its snapshots to the indices it was
@@ -138,11 +151,13 @@ library LpAccount {
         VaultIndices memory vaultNow,
         BenchmarkIndices memory benchmarkNow
     ) internal {
-        account;
-        accrued;
-        vaultNow;
-        benchmarkNow;
-        revert NotImplemented();
+        account.vault.fees = accrued.vaultFees;
+        account.vault.lvr = accrued.vaultLvr;
+        account.vault.liquiditySeconds = accrued.vaultLiquiditySeconds;
+        account.vault.rebalanceCost = accrued.rebalanceCost;
+        account.benchmark.fees = accrued.benchmarkFees;
+        account.benchmark.lvr = accrued.benchmarkLvr;
+        _moveSnapshots(account, vaultNow, benchmarkNow);
     }
 
     /// @notice Checkpoint at `lpShares`: `crystallise(accruedSince(...))`. Replaces the old `_checkpoint`.
@@ -152,11 +167,8 @@ library LpAccount {
         BenchmarkIndices memory benchmarkNow,
         Shares lpShares
     ) internal {
-        account;
-        vaultNow;
-        benchmarkNow;
-        lpShares;
-        revert NotImplemented();
+        Accruals memory accrued = accruedSince(account, vaultNow, benchmarkNow, lpShares);
+        crystallise(account, accrued, vaultNow, benchmarkNow);
     }
 
     /// @notice Merge a top-up into an open account (spec §2.5 "Top-up", #22), before the new lot's
@@ -177,12 +189,16 @@ library LpAccount {
         Shares sharesBeforeTopUp,
         bool crystalliseHurdle
     ) internal {
-        account;
-        vaultNow;
-        benchmarkNow;
-        sharesBeforeTopUp;
-        crystalliseHurdle;
-        revert NotImplemented();
+        Accruals memory accrued = accruedSince(account, vaultNow, benchmarkNow, sharesBeforeTopUp);
+        if (crystalliseHurdle) {
+            // max(net_f, 0) of the old lot becomes a fixed hurdle; the benchmark restarts from zero.
+            if (accrued.benchmarkFees > accrued.benchmarkLvr) {
+                account.hurdleCarry = account.hurdleCarry + (accrued.benchmarkFees - accrued.benchmarkLvr);
+            }
+            accrued.benchmarkFees = Token1.wrap(0);
+            accrued.benchmarkLvr = Token1.wrap(0);
+        }
+        crystallise(account, accrued, vaultNow, benchmarkNow);
     }
 
     /// @notice Add a deposit's principal and grow the benchmark by its value at P̂ (spec §2.5 "Deposit"):
@@ -193,12 +209,12 @@ library LpAccount {
         internal
         returns (uint128 benchmarkLiquidity)
     {
-        account;
-        amount0;
-        amount1;
-        sqrtPriceHat;
-        benchmarkLiquidity;
-        revert NotImplemented();
+        account.principal.token0 += amount0;
+        account.principal.token1 += amount1;
+        // Value rounded up: a bigger benchmark is a higher hurdle (LP-favouring).
+        Token1 depositValue = sqrtPriceHat.valueToken0Up(amount0) + Token1.wrap(amount1);
+        benchmarkLiquidity = account.benchmark.liquidity + benchmarkLiquidityUp(depositValue, sqrtPriceHat);
+        account.benchmark.liquidity = benchmarkLiquidity;
     }
 
     /// @notice Partial exit (spec §2.5 "HWM carry across partial withdrawals"): crystallise the account at
@@ -217,21 +233,26 @@ library LpAccount {
         Shares keptShares,
         Shares sharesBefore
     ) internal {
-        account;
-        accruedAtSharesBefore;
-        vaultNow;
-        benchmarkNow;
-        keptShares;
-        sharesBefore;
-        revert NotImplemented();
+        Accruals memory kept = _keptPart(accruedAtSharesBefore, keptShares, sharesBefore);
+        crystallise(account, kept, vaultNow, benchmarkNow);
+
+        account.hurdleCarry = account.hurdleCarry.proRataUp(keptShares, sharesBefore);
+        account.principal.token0 = ProRata.up(account.principal.token0, keptShares, sharesBefore);
+        account.principal.token1 = ProRata.up(account.principal.token1, keptShares, sharesBefore);
+        // casting to 'uint128' is safe because keptShares ≤ sharesBefore, so the result is at most the old ℓ_f
+        // forge-lint: disable-next-line(unsafe-typecast)
+        account.benchmark.liquidity = uint128(ProRata.up(account.benchmark.liquidity, keptShares, sharesBefore));
     }
 
     /// @notice Delete the account (full exit). A later deposit opens a fresh one.
     /// @dev `delete` does not apply to a user-defined value type: zero `hurdleCarry` (and any other UDVT
     ///      field outside a nested struct) with `Token1.wrap(0)`. Nested structs can be deleted whole.
     function close(AccountState storage account) internal {
-        account;
-        revert NotImplemented();
+        delete account.entryTimestamp;
+        delete account.principal;
+        delete account.vault;
+        delete account.benchmark;
+        account.hurdleCarry = Token1.wrap(0);
     }
 
     /// @notice Full-range liquidity worth `value` at √P̂: ℓ = ⌈value · 2^96 / (2·√P̂)⌉, saturating at
@@ -242,9 +263,55 @@ library LpAccount {
         pure
         returns (uint128 benchmarkLiquidity)
     {
-        value;
-        sqrtPriceHat;
-        benchmarkLiquidity;
-        revert NotImplemented();
+        uint256 liquidityUp = FullMath.mulDivRoundingUp(value.raw(), Q96, 2 * uint256(sqrtPriceHat.raw()));
+        if (liquidityUp > type(uint128).max) return type(uint128).max;
+        // casting to 'uint128' is safe because the saturating branch above handles larger values
+        // forge-lint: disable-next-line(unsafe-typecast)
+        benchmarkLiquidity = uint128(liquidityUp);
+    }
+
+    // ------------------------------------------------------------------ private
+
+    /// @dev ⌈lpShares · (now − snapshot) / 2^64⌉: L·seconds since the snapshot, unscaled, rounded up (spec §2.6).
+    function _liquiditySecondsUp(uint256 perShareNowX64, uint256 perShareSnapshotX64, uint256 lpShares)
+        private
+        pure
+        returns (uint256)
+    {
+        uint256 growthX64;
+        // Intended wrap: the L·seconds index wraps mod 2^256 like a v4 growth index; only differences count.
+        unchecked {
+            growthX64 = perShareNowX64 - perShareSnapshotX64;
+        }
+        return FullMath.mulDivRoundingUp(lpShares, growthX64, Q64);
+    }
+
+    /// @dev kept/before of each total, into a new struct (the caller's `accrued` is left as it was).
+    ///      Vault fees ⌊ ⌋, everything else ⌈ ⌉: the remaining shares keep the LP-favouring side of the dust.
+    function _keptPart(Accruals memory accrued, Shares keptShares, Shares sharesBefore)
+        private
+        pure
+        returns (Accruals memory kept)
+    {
+        kept.vaultFees = accrued.vaultFees.proRataDown(keptShares, sharesBefore);
+        kept.vaultLvr = accrued.vaultLvr.proRataUp(keptShares, sharesBefore);
+        kept.vaultLiquiditySeconds = ProRata.up(accrued.vaultLiquiditySeconds, keptShares, sharesBefore);
+        kept.rebalanceCost = accrued.rebalanceCost.proRataUp(keptShares, sharesBefore);
+        kept.benchmarkFees = accrued.benchmarkFees.proRataUp(keptShares, sharesBefore);
+        kept.benchmarkLvr = accrued.benchmarkLvr.proRataUp(keptShares, sharesBefore);
+    }
+
+    /// @dev Snapshots := the indices now, so the next accrual starts here.
+    function _moveSnapshots(
+        AccountState storage account,
+        VaultIndices memory vaultNow,
+        BenchmarkIndices memory benchmarkNow
+    ) private {
+        account.vault.feesPerShareSnapshot = vaultNow.feesPerShare;
+        account.vault.lvrPerShareSnapshot = vaultNow.lvrPerShare;
+        account.vault.liquiditySecondsPerShareX64Snapshot = vaultNow.liquiditySecondsPerShareX64;
+        account.vault.rebalanceCostPerShareSnapshot = vaultNow.rebalanceCostPerShare;
+        account.benchmark.feeIndexSnapshot = benchmarkNow.feeIndex;
+        account.benchmark.lvrIndexSnapshot = benchmarkNow.lvrIndex;
     }
 }
