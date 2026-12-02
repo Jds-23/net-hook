@@ -113,7 +113,7 @@ test('off P̂ a deposit reverts with Drift; emergencyWithdraw still exits', asyn
     await wait(await lp.deposit({ ...tokens, amount0Max: parseEther('10'), amount1Max: parseEther('10') }))
     const { shares } = await client.getAccount({ vault: d.vault, lp: lp.account.address })
 
-    // ~5% up in price: well past MAX_DRIFT_BPS (0.5%) from P̂, which only moves when a window closes.
+    // ~5% up in price: well past maxDriftBps (0.5%) from P̂, which only moves when a window closes.
     for (const call of swapCalls({
       router: d.swapRouter,
       key: poolKey(d),

@@ -28,28 +28,28 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     poolId,
     tickLower,
     tickUpper,
-    idle0,
-    idle1,
+    idleToken0,
+    idleToken1,
     liquidity,
     totalSupply,
-    totalValue,
-    maxRebalCostBps,
+    totalValueAtHat,
+    maxRebalanceCostBps,
     maxDriftBps,
     accountant,
   ] = await Promise.all([
     read('hook'),
     read('curator'),
     read('perfBps'),
-    read('id'),
+    read('poolId'),
     read('tickLower'),
     read('tickUpper'),
-    read('idle0'),
-    read('idle1'),
+    read('idleToken0'),
+    read('idleToken1'),
     read('liquidity'),
     read('totalSupply'),
-    read('totalValue'),
-    read('MAX_REBAL_COST_BPS'),
-    read('MAX_DRIFT_BPS'),
+    read('totalValueAtHat'),
+    read('maxRebalanceCostBps'),
+    read('maxDriftBps'),
     read('accountant'),
   ])
   return {
@@ -59,13 +59,13 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     poolId,
     tickLower,
     tickUpper,
-    idle0,
-    idle1,
+    idleToken0,
+    idleToken1,
     liquidity,
     totalSupply,
-    totalValue,
-    /** Cap on a rebalance swap's cost at P̂, in bps of the vault value (`RebalCostTooHigh` above it). */
-    maxRebalCostBps,
+    totalValueAtHat,
+    /** Cap on a rebalance swap's cost at P̂, in bps of the vault value (`RebalanceCostTooHigh` above it). */
+    maxRebalanceCostBps,
     /** Max |live price / P̂ − 1| in bps for `deposit` and `withdraw` (`Drift` above it). */
     maxDriftBps,
     /** `NetAccountant`: per-LP accounts and the exit fee. */
@@ -77,16 +77,16 @@ type VaultGetter =
   | 'hook'
   | 'curator'
   | 'perfBps'
-  | 'id'
+  | 'poolId'
   | 'tickLower'
   | 'tickUpper'
-  | 'idle0'
-  | 'idle1'
+  | 'idleToken0'
+  | 'idleToken1'
   | 'liquidity'
   | 'totalSupply'
-  | 'totalValue'
-  | 'MAX_REBAL_COST_BPS'
-  | 'MAX_DRIFT_BPS'
+  | 'totalValueAtHat'
+  | 'maxRebalanceCostBps'
+  | 'maxDriftBps'
   | 'accountant'
 
 /** The LP's `NetAccountant` account (entryTimestamp, principal, vault side, benchmark side, hurdleCarry) plus its vault shares. */
@@ -131,7 +131,7 @@ export async function previewExitFee(client: Client, p: LpParams & { shares: big
   return {
     fee: quote.fee,
     /** E′ = net_c − max(net_f, 0) − hurdleCarry, whole account (what the fee is the min of with H). */
-    excess: quote.excessOverHurdle,
+    excessOverHurdle: quote.excessOverHurdle,
     /** H: P&L vs HODL at the quote's price, whole account. */
     pnlVsHodl: quote.pnlVsHodl,
   }

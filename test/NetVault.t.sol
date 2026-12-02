@@ -445,14 +445,17 @@ contract NetVaultTest is Test, Deployers {
 
     // ---------------------------------------------------------------- 3a-4: rebalance
 
-    function _rebalance(int24 lo, int24 hi, bool zfo, int256 amt) internal returns (uint256 cost) {
-        SwapParams memory sp = SwapParams({
-            zeroForOne: zfo,
-            amountSpecified: amt,
-            sqrtPriceLimitX96: zfo ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+    function _rebalance(int24 newTickLower, int24 newTickUpper, bool zeroForOne, int256 amountSpecified)
+        internal
+        returns (uint256 cost)
+    {
+        SwapParams memory swapParams = SwapParams({
+            zeroForOne: zeroForOne,
+            amountSpecified: amountSpecified,
+            sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
         });
         vm.prank(CURATOR);
-        cost = vault.rebalance(lo, hi, sp);
+        cost = vault.rebalance(newTickLower, newTickUpper, swapParams);
     }
 
     function test_rebalance_onlyCurator() public {
@@ -471,7 +474,7 @@ contract NetVaultTest is Test, Deployers {
         _noise(5, 60);
         _step(W, 0);
         _step(1, 0);
-        uint128 lF = accountant.getAccount(ALICE).benchmark.liquidity;
+        uint128 benchmarkLiquidityBefore = accountant.getAccount(ALICE).benchmark.liquidity;
         PnlSinceEntry memory t0 = accountant.pendingPnlSinceEntry(ALICE);
         uint256 cost = _rebalance(-1000, 1400, true, -2e19); // sell 2e19 token0
         assertGt(cost, 0, "swap fee + impact cost at P-hat");
@@ -484,7 +487,7 @@ contract NetVaultTest is Test, Deployers {
         assertGt(vault.liquidity(), 0);
         PnlSinceEntry memory t1 = accountant.pendingPnlSinceEntry(ALICE);
         assertApproxEqAbs(t1.rebalanceCost.raw(), t0.rebalanceCost.raw() + cost, 2, "cost booked to the LP");
-        assertEq(accountant.getAccount(ALICE).benchmark.liquidity, lF, "benchmark not resized");
+        assertEq(accountant.getAccount(ALICE).benchmark.liquidity, benchmarkLiquidityBefore, "benchmark not resized");
         assertGe(t1.benchmarkFees.raw(), t0.benchmarkFees.raw(), "benchmark earns the swap's fees too");
         // Withdraw still works on the new range (once the live price, moved by the swap, is back at P̂).
         _align();
@@ -559,17 +562,23 @@ contract NetVaultTest is Test, Deployers {
     }
 
     /// @dev Rebalance to [lo, hi) selling `amt` token0; on a cap revert return the error's (cost, value).
-    function _tryRebalance(int24 lo, int24 hi, int256 amt) internal returns (bool ok, uint256 c, uint256 v) {
-        SwapParams memory sp =
-            SwapParams({zeroForOne: true, amountSpecified: amt, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1});
+    function _tryRebalance(int24 newTickLower, int24 newTickUpper, int256 amountSpecified)
+        internal
+        returns (bool ok, uint256 cost, uint256 vaultValueBefore)
+    {
+        SwapParams memory swapParams = SwapParams({
+            zeroForOne: true,
+            amountSpecified: amountSpecified,
+            sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1
+        });
         vm.prank(CURATOR);
-        try vault.rebalance(lo, hi, sp) returns (uint256 cost) {
-            return (true, cost, 0);
+        try vault.rebalance(newTickLower, newTickUpper, swapParams) returns (uint256 rebalanceCost) {
+            return (true, rebalanceCost, 0);
         } catch (bytes memory e) {
             assertEq(bytes4(e), INetVault.RebalanceCostTooHigh.selector, "cap error");
             assembly {
-                c := mload(add(e, 36))
-                v := mload(add(e, 68))
+                cost := mload(add(e, 36))
+                vaultValueBefore := mload(add(e, 68))
             }
         }
     }

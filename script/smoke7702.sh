@@ -94,7 +94,7 @@ DATA=$(jq -r --arg v "$(tr A-F a-f <<<"$VAULT")" --arg t "$TOPIC" \
   '.logs[] | select((.address | ascii_downcase) == $v and .topics[0] == $t) | .data' <<<"$LAST_RECEIPT")
 [[ -n $DATA ]] || { echo "no ExitFee log"; exit 1; }
 FEE=$(cast decode-abi --input "x(uint256,uint256,int256,int256)" "$DATA" | tr '\n' ' ')
-echo "ExitFee (fee0 fee1 excessOverHurdle hodlPnl): $FEE"
+echo "ExitFee (fee0 fee1 excessOverHurdle pnlVsHodl): $FEE"
 read -r F0 F1 _ <<<"$(sed 's/ \[[^]]*\]//g' <<<"$FEE")"
 [[ $F0 != 0 || $F1 != 0 ]] || { echo "curator fee is zero"; exit 1; }
 echo "== done: deposit $DEPOSIT_TX  rebalance $REBAL_TX  withdraw $WITHDRAW_TX =="

@@ -274,7 +274,7 @@ export const netAccountantAbi = [
     inputs: [],
     name: 'vault',
     outputs: [
-      { name: '', internalType: 'contract INetVaultState', type: 'address' },
+      { name: '', internalType: 'contract INetVault', type: 'address' },
     ],
     stateMutability: 'view',
   },
@@ -988,13 +988,13 @@ export const netVaultAbi = [
     type: 'constructor',
     inputs: [
       {
-        name: '_poolManager',
+        name: 'poolManager_',
         internalType: 'contract IPoolManager',
         type: 'address',
       },
-      { name: '_hook', internalType: 'contract NetHook', type: 'address' },
+      { name: 'hook_', internalType: 'contract NetHook', type: 'address' },
       {
-        name: 'key_',
+        name: 'poolKey_',
         internalType: 'struct PoolKey',
         type: 'tuple',
         components: [
@@ -1005,12 +1005,12 @@ export const netVaultAbi = [
           { name: 'hooks', internalType: 'contract IHooks', type: 'address' },
         ],
       },
-      { name: '_curator', internalType: 'address', type: 'address' },
-      { name: '_perfBps', internalType: 'uint16', type: 'uint16' },
-      { name: '_tickLower', internalType: 'int24', type: 'int24' },
-      { name: '_tickUpper', internalType: 'int24', type: 'int24' },
-      { name: '_maxRebalCostBps', internalType: 'uint16', type: 'uint16' },
-      { name: '_maxDriftBps', internalType: 'uint16', type: 'uint16' },
+      { name: 'curator_', internalType: 'address', type: 'address' },
+      { name: 'perfBps_', internalType: 'uint16', type: 'uint16' },
+      { name: 'tickLower_', internalType: 'int24', type: 'int24' },
+      { name: 'tickUpper_', internalType: 'int24', type: 'int24' },
+      { name: 'maxRebalanceCostBps_', internalType: 'uint16', type: 'uint16' },
+      { name: 'maxDriftBps_', internalType: 'uint16', type: 'uint16' },
     ],
     stateMutability: 'nonpayable',
   },
@@ -1024,23 +1024,9 @@ export const netVaultAbi = [
   {
     type: 'function',
     inputs: [],
-    name: 'MAX_DRIFT_BPS',
-    outputs: [{ name: '', internalType: 'uint16', type: 'uint16' }],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
-    inputs: [],
-    name: 'MAX_REBAL_COST_BPS',
-    outputs: [{ name: '', internalType: 'uint16', type: 'uint16' }],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
-    inputs: [],
     name: 'accountant',
     outputs: [
-      { name: '', internalType: 'contract NetAccountant', type: 'address' },
+      { name: '', internalType: 'contract INetAccountant', type: 'address' },
     ],
     stateMutability: 'view',
   },
@@ -1119,28 +1105,21 @@ export const netVaultAbi = [
   {
     type: 'function',
     inputs: [],
-    name: 'id',
-    outputs: [{ name: '', internalType: 'PoolId', type: 'bytes32' }],
-    stateMutability: 'view',
-  },
-  {
-    type: 'function',
-    inputs: [],
-    name: 'idle0',
+    name: 'idleToken0',
     outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
     stateMutability: 'view',
   },
   {
     type: 'function',
     inputs: [],
-    name: 'idle1',
+    name: 'idleToken1',
     outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
     stateMutability: 'view',
   },
   {
     type: 'function',
     inputs: [],
-    name: 'idx',
+    name: 'indices',
     outputs: [
       { name: 'feesPerShare', internalType: 'GrowthX128', type: 'uint256' },
       { name: 'lvrPerShare', internalType: 'GrowthX128', type: 'uint256' },
@@ -1167,8 +1146,22 @@ export const netVaultAbi = [
   {
     type: 'function',
     inputs: [],
-    name: 'lvrInsideSnapX128',
-    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    name: 'lvrInsideSnapshot',
+    outputs: [{ name: '', internalType: 'GrowthX128', type: 'uint256' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'maxDriftBps',
+    outputs: [{ name: '', internalType: 'uint16', type: 'uint16' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'maxRebalanceCostBps',
+    outputs: [{ name: '', internalType: 'uint16', type: 'uint16' }],
     stateMutability: 'view',
   },
   {
@@ -1210,6 +1203,13 @@ export const netVaultAbi = [
   {
     type: 'function',
     inputs: [],
+    name: 'poolId',
+    outputs: [{ name: '', internalType: 'PoolId', type: 'bytes32' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
     name: 'poolManager',
     outputs: [
       { name: '', internalType: 'contract IPoolManager', type: 'address' },
@@ -1226,10 +1226,10 @@ export const netVaultAbi = [
   {
     type: 'function',
     inputs: [
-      { name: 'lo', internalType: 'int24', type: 'int24' },
-      { name: 'hi', internalType: 'int24', type: 'int24' },
+      { name: 'newTickLower', internalType: 'int24', type: 'int24' },
+      { name: 'newTickUpper', internalType: 'int24', type: 'int24' },
       {
-        name: 'swap',
+        name: 'swapParams',
         internalType: 'struct SwapParams',
         type: 'tuple',
         components: [
@@ -1250,7 +1250,7 @@ export const netVaultAbi = [
   {
     type: 'function',
     inputs: [],
-    name: 'secondsInsideSnap',
+    name: 'secondsInsideSnapshot',
     outputs: [{ name: '', internalType: 'uint64', type: 'uint64' }],
     stateMutability: 'view',
   },
@@ -1285,8 +1285,8 @@ export const netVaultAbi = [
   {
     type: 'function',
     inputs: [],
-    name: 'totalValue',
-    outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
+    name: 'totalValueAtHat',
+    outputs: [{ name: '', internalType: 'Token1', type: 'uint256' }],
     stateMutability: 'view',
   },
   {
@@ -1378,7 +1378,12 @@ export const netVaultAbi = [
         type: 'uint256',
         indexed: false,
       },
-      { name: 'lF', internalType: 'uint128', type: 'uint128', indexed: false },
+      {
+        name: 'benchmarkLiquidity',
+        internalType: 'uint128',
+        type: 'uint128',
+        indexed: false,
+      },
     ],
     name: 'Deposited',
   },
@@ -1406,7 +1411,7 @@ export const netVaultAbi = [
         indexed: false,
       },
       {
-        name: 'hodlPnl',
+        name: 'pnlVsHodl',
         internalType: 'int256',
         type: 'int256',
         indexed: false,
@@ -1480,12 +1485,16 @@ export const netVaultAbi = [
     ],
     name: 'Withdrawn',
   },
-  { type: 'error', inputs: [], name: 'Drift' },
-  { type: 'error', inputs: [], name: 'DriftCapTooHigh' },
+  {
+    type: 'error',
+    inputs: [{ name: 'maxDriftBps', internalType: 'uint16', type: 'uint16' }],
+    name: 'DriftCapTooHigh',
+  },
   { type: 'error', inputs: [], name: 'InsufficientShares' },
   { type: 'error', inputs: [], name: 'NativeUnsupported' },
   { type: 'error', inputs: [], name: 'NonTransferable' },
   { type: 'error', inputs: [], name: 'NotCurator' },
+  { type: 'error', inputs: [], name: 'NotImplemented' },
   { type: 'error', inputs: [], name: 'NotPoolManager' },
   { type: 'error', inputs: [], name: 'NotRegistered' },
   {
@@ -1495,16 +1504,10 @@ export const netVaultAbi = [
   },
   {
     type: 'error',
-    inputs: [{ name: 'bps', internalType: 'uint16', type: 'uint16' }],
-    name: 'RebalCapTooHigh',
-  },
-  {
-    type: 'error',
     inputs: [
-      { name: 'cost', internalType: 'uint256', type: 'uint256' },
-      { name: 'value', internalType: 'uint256', type: 'uint256' },
+      { name: 'maxRebalanceCostBps', internalType: 'uint16', type: 'uint16' },
     ],
-    name: 'RebalCostTooHigh',
+    name: 'RebalanceCostCapTooHigh',
   },
   { type: 'error', inputs: [], name: 'Slippage' },
   { type: 'error', inputs: [], name: 'ZeroLiquidity' },

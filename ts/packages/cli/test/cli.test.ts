@@ -52,7 +52,7 @@ test('rebalance parses negative ticks and refuses a non-curator', async () => {
 
 test('status shows the caps; emergency-withdraw --all exits', async () => {
   const s = await net('status')
-  expect([s.out.maxRebalCostBps, s.out.maxDriftBps]).toEqual([50, 50])
+  expect([s.out.maxRebalanceCostBps, s.out.maxDriftBps]).toEqual([50, 50])
   expect(s.out.accountant).toBe(d.accountant)
 
   expect((await net('faucet', '20')).code).toBe(0)
