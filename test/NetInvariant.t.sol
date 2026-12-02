@@ -21,6 +21,7 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 import {NetHook} from "../src/NetHook.sol";
 import {HookParams} from "./utils/HookParams.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {NetVaultFactory} from "../src/NetVaultFactory.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 
@@ -38,6 +39,8 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
 
     NetHook hook;
     NetVault vault;
+    NetVaultFactory factory;
+    uint256 vaultSalt;
     PoolId id;
     address constant CURATOR = address(0xC0FFEE);
     uint16 constant PERF = 2500;
@@ -76,7 +79,8 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         modifyLiquidityRouter.modifyLiquidity(
             key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
         );
-        vault = new NetVault(manager, hook, key, CURATOR, PERF, -2000, 2000, 50, 50);
+        factory = new NetVaultFactory(new NetVault(manager, hook, new NetAccountant(manager, hook)));
+        vault = factory.createVault(key, CURATOR, PERF, -2000, 2000, 50, 50, bytes32(++vaultSalt));
         for (uint256 i; i < 2; i++) {
             MockERC20(Currency.unwrap(currency0)).transfer(lps[i], 1e26);
             MockERC20(Currency.unwrap(currency1)).transfer(lps[i], 1e26);

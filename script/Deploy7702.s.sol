@@ -19,6 +19,9 @@ import {ERC20} from "solmate/src/tokens/ERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {NetAccountant} from "../src/NetAccountant.sol";
+import {NetVaultFactory} from "../src/NetVaultFactory.sol";
+import {LibClone} from "solady/utils/LibClone.sol";
 import {BatchExecutor} from "./BatchExecutor.sol";
 
 /// @notice Same deployment as Deploy.s.sol, sent as EIP-7702 batches from an EOA delegated to
@@ -40,6 +43,8 @@ contract Deploy7702 is Script {
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address constant UNICHAIN_SEPOLIA_POOL_MANAGER = 0x00B036B58a818B1BC34d502D3fE730Db729e62AC;
     string constant OUT = "broadcast/7702/";
+    uint16 constant VAULT_PERF = 2000;
+    uint16 constant VAULT_CAP = 50;
 
     struct Plan {
         address eoa;
@@ -56,8 +61,11 @@ contract Deploy7702 is Script {
         address t1;
         address lpRouter;
         address swapRouter;
-        address vault;
-        address accountant; // created by the vault constructor (CREATE, nonce 1)
+        address accountantImpl;
+        address vaultImpl;
+        address factory;
+        address vault; // clone made by the factory (CREATE2, salt scoped to the EOA)
+        address accountant; // clone made by the vault at initialize (CREATE, nonce 1)
         PoolKey key;
     }
 
@@ -112,7 +120,12 @@ contract Deploy7702 is Script {
             tickSpacing: 10,
             hooks: IHooks(p.hook)
         });
-        p.vault = _c2(_salt(p, "vault"), _vaultCode(p));
+        p.accountantImpl = _c2(_salt(p, "accountantImpl"), _accountantImplCode(p));
+        p.vaultImpl = _c2(_salt(p, "vaultImpl"), _vaultImplCode(p));
+        p.factory = _c2(_salt(p, "factory"), _factoryCode(p));
+        p.vault = LibClone.predictDeterministicAddress(
+            p.vaultImpl, _vaultArgs(p), keccak256(abi.encode(p.eoa, _salt(p, "vault"))), p.factory
+        );
         p.accountant = vm.computeCreateAddress(p.vault, 1);
     }
 
@@ -163,10 +176,37 @@ contract Deploy7702 is Script {
         return abi.encodePacked(type(PoolSwapTest).creationCode, abi.encode(p.pm));
     }
 
-    function _vaultCode(Plan memory p) internal pure returns (bytes memory) {
+    function _accountantImplCode(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(NetAccountant).creationCode, abi.encode(p.pm, p.hook));
+    }
+
+    function _vaultImplCode(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(NetVault).creationCode, abi.encode(p.pm, p.hook, p.accountantImpl));
+    }
+
+    function _factoryCode(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodePacked(type(NetVaultFactory).creationCode, abi.encode(p.vaultImpl));
+    }
+
+    /// @dev The vault's clone args, as NetVaultFactory packs them for `_createVault`.
+    function _vaultArgs(Plan memory p) internal pure returns (bytes memory) {
         return abi.encodePacked(
-            type(NetVault).creationCode,
-            abi.encode(p.pm, p.hook, p.key, p.eoa, uint16(2000), int24(-2000), int24(2000), uint16(50), uint16(50))
+            p.eoa,
+            PoolId.unwrap(p.key.toId()),
+            p.t0,
+            p.t1,
+            p.key.fee,
+            p.key.tickSpacing,
+            VAULT_PERF,
+            VAULT_CAP,
+            VAULT_CAP
+        );
+    }
+
+    function _createVault(Plan memory p) internal pure returns (bytes memory) {
+        return abi.encodeCall(
+            NetVaultFactory.createVault,
+            (p.key, p.eoa, VAULT_PERF, -2000, 2000, VAULT_CAP, VAULT_CAP, _salt(p, "vault"))
         );
     }
 
@@ -207,9 +247,12 @@ contract Deploy7702 is Script {
 
     /// @dev Vault, then the EOA's setup: mint, approvals, pool init, background liquidity, first deposit.
     function _batchB(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
-        c = new BatchExecutor.Call[](12);
+        c = new BatchExecutor.Call[](15);
         uint256 i;
-        c[i++] = _create(_salt(p, "vault"), _vaultCode(p));
+        c[i++] = _create(_salt(p, "accountantImpl"), _accountantImplCode(p));
+        c[i++] = _create(_salt(p, "vaultImpl"), _vaultImplCode(p));
+        c[i++] = _create(_salt(p, "factory"), _factoryCode(p));
+        c[i++] = _call(p.factory, _createVault(p));
         c[i++] = _call(p.t0, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
         c[i++] = _call(p.t1, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
         address[3] memory spenders = [p.lpRouter, p.swapRouter, p.vault];
@@ -306,6 +349,9 @@ contract Deploy7702 is Script {
         console.log("token1       ", p.t1);
         console.log("lpRouter     ", p.lpRouter);
         console.log("swapRouter   ", p.swapRouter);
+        console.log("NetAccountant impl", p.accountantImpl);
+        console.log("NetVault impl", p.vaultImpl);
+        console.log("NetVaultFactory", p.factory);
         console.log("NetVault     ", p.vault);
         console.log("NetAccountant", p.accountant);
         console.log("W low/high, min hold floor", p.wLow, p.wHigh, p.holdFloor);
