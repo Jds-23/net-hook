@@ -19,6 +19,11 @@ the glossary in `docs/accountant-design.md`.
   LVR, costs, benchmark, ℓ_f, principal and the carry up; the fee itself down.
 - [ ] **Every `unchecked` block has a one-line reason** directly above it: either why it cannot
   overflow, or `// Intended wrap: ...` for modular indices. Keep the block as small as the reason.
+- [ ] **Every narrowing or sign-changing cast that forge-lint flags and that is safe says why**, in two
+  lines directly above it: `// casting to 'uint128' is safe because <one-line reason>` then
+  `// forge-lint: disable-next-line(unsafe-typecast)`. A cast with no such reason is a bug or needs
+  `SafeCast`. Applied to the accountant (`src/NetAccountant.sol`, `src/accounting/`, `src/types/`) and
+  the math libraries (`NetMath`, `LvrMath`, `VaultIdx`); `NetVault` and `NetHook` follow in their rollout.
 - [ ] **NatSpec states the formula and the spec section.** `@notice` says what and why in one or two
   lines; `@dev` gives the formula as the code computes it (with ⌊ ⌋ / ⌈ ⌉) and cites `spec §x.y`.
   A reader must be able to check the code against the spec without re-deriving it.

@@ -212,8 +212,11 @@ library ExitFee {
         Shares lpSharesBefore
     ) internal pure returns (Token1 fee) {
         if (excessOverHurdle_ <= 0 || pnlVsHodl_ <= 0) return Token1.wrap(0);
-        // Both are positive here, so the casts to uint256 are exact.
+        // casting to 'uint256' is safe because both are positive here (checked above)
+        // forge-lint: disable-next-line(unsafe-typecast)
         Token1 excess = Token1.wrap(uint256(excessOverHurdle_));
+        // casting to 'uint256' is safe because both are positive here (checked above)
+        // forge-lint: disable-next-line(unsafe-typecast)
         Token1 hodlPnl = Token1.wrap(uint256(pnlVsHodl_));
         if (hodlPnl <= dust) return Token1.wrap(0);
         Token1 feeBase = excess < hodlPnl ? excess : hodlPnl; // min(E', H), whole account

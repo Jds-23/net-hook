@@ -32,6 +32,8 @@ library LvrMath {
         int256 d = int256(newQ8) - int256(prevQ8);
         if (d == 0) return 0;
         // |d| <= 2 * 887272 * 256 < 2^29, so dm < 2^58 and dm * K15 < 2^159.
+        // casting to 'uint256' is safe because a square is non-negative
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 dm = uint256(d * d);
         // Arithmetic mean of the two sqrt prices, rounded up. Sum < 2^161, fits.
         uint256 sAvg = (uint256(sPrevX96) + uint256(sNewX96) + 1) >> 1;
@@ -49,6 +51,8 @@ library LvrMath {
 
     /// @notice floor(meanQ8 / 256). Arithmetic right shift on a signed int rounds toward -inf.
     function floorTick(int40 meanQ8) internal pure returns (int24) {
+        // casting to 'int24' is safe because a mean of ticks is within ±887272·256, so meanQ8 >> 8 fits int24
+        // forge-lint: disable-next-line(unsafe-typecast)
         return int24(meanQ8 >> 8);
     }
 

@@ -47,6 +47,8 @@ library NetMath {
     ///         (a bigger benchmark is the LP-favouring direction for the hurdle).
     function fullRangeLiquidity(uint256 v, uint160 sX96) internal pure returns (uint128) {
         uint256 l = FullMath.mulDivRoundingUp(v, Q96, 2 * uint256(sX96));
+        // casting to 'uint128' is safe because the saturating branch handles larger values
+        // forge-lint: disable-next-line(unsafe-typecast)
         return l > type(uint128).max ? type(uint128).max : uint128(l);
     }
 
@@ -66,6 +68,8 @@ library NetMath {
         returns (uint256)
     {
         int256 displacementQ8 = int256(lastTick) * 256 - int256(lastMeanQ8); // d, 1/256 tick
+        // casting to 'uint256' is safe because a square is non-negative
+        // forge-lint: disable-next-line(unsafe-typecast)
         uint256 displacementSqQ16 = uint256(displacementQ8 * displacementQ8); // d², < 2^58
         // (τ + W/2)/(τ + W/3) = 3(2τ + W) / (2(3τ + W)); the 2^32/2^16 scale folds into the numerator.
         // d²·3(2τ+W) < 2^58·2^15; × 2^48 inside mulDiv's 512-bit product. Rounded up (more LVR).
