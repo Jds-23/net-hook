@@ -39,8 +39,8 @@ function Home() {
   const Screen = SCREENS[flow.step]
 
   return (
-    <div className="flex min-h-dvh flex-col">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-ir_ink border-b-2 bg-th_frame px-4 py-3 md:px-10">
+    <div className="grid min-h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr] md:h-dvh">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-ir_ink border-b-2 bg-th_frame px-4 py-2 md:px-6">
         <span className="ir-plaque text-sm">net-hook demo</span>
         <ol className="order-3 flex w-full gap-1 overflow-x-auto md:order-none md:w-auto">
           {STEPS.map((s, i) => (
@@ -77,8 +77,10 @@ function Home() {
           </Link>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-[820px] flex-1 px-4 py-8 md:py-14">
-        <Screen />
+      <main className="mx-auto flex min-h-0 w-full max-w-[1060px] flex-col px-4 py-4 md:overflow-hidden md:px-6 md:py-5">
+        <div className="min-h-0 flex-1">
+          <Screen />
+        </div>
       </main>
     </div>
   )

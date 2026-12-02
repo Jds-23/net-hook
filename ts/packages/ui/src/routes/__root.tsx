@@ -17,7 +17,7 @@ function Root() {
 
   if (pathname === '/')
     return (
-      <div className="h-dvh overflow-y-auto bg-th_base-plane text-th_base">
+      <div className="h-dvh overflow-y-auto bg-th_base-plane text-th_base md:overflow-hidden">
         <Outlet />
       </div>
     )

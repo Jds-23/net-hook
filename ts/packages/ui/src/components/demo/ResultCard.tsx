@@ -4,7 +4,8 @@ import { type ReactNode, useId } from 'react'
 import { Button } from '@/components/ui/button.tsx'
 import { type DemoFlow, fixed, type Preview, resetFlow, signed, useDemoFlow } from '@/lib/demoFlow.ts'
 import { cn } from '@/lib/utils.ts'
-import { StepFrame, TxLink } from './common.tsx'
+import { Bento, StepFrame, Tile, TxLink } from './common.tsx'
+import { useFitHeight } from './TickChart.tsx'
 
 export function ResultCard() {
   const flow = useDemoFlow()
@@ -17,35 +18,48 @@ export function ResultCard() {
 
   return (
     <StepFrame index={7} title="Result">
-      <div className="border-[3px] border-ir_ink bg-ir_panel outline outline-1 outline-ir_ink outline-offset-[-7px] p-2">
-        <div className="border-ir_ink border-b-2 px-4 py-3 font-display font-bold text-xl uppercase tracking-[0.04em]">
-          {flow.name}, here is how your liquidity did
+      <Bento className="md:auto-rows-auto md:grid-rows-[minmax(0,1fr)_auto]">
+        <div className="flex min-h-0 flex-col overflow-hidden border-[3px] border-ir_ink bg-ir_panel p-2 outline outline-1 outline-ir_ink outline-offset-[-7px] @container md:col-span-7 md:row-span-2">
+          <div className="flex-none border-ir_ink border-b-2 px-4 py-3 font-display font-bold text-xl uppercase tracking-[0.04em]">
+            {flow.name}, here is how your liquidity did
+          </div>
+          <div className="flex min-h-0 flex-1 flex-col px-4 py-2 text-sm md:justify-evenly @2xl:text-base">
+            <Line label="You deposited" value={`${fixed(p.x0Dep)} ${s0} + ${fixed(p.y0Dep)} ${s1}`} />
+            <Line label="You withdrew" value={`${fixed(w.out0)} ${s0} + ${fixed(w.out1)} ${s1}`} />
+            <Gap />
+            <Line label="Fees earned by the vault" value={`+${fixed(p.vaultFees)}`} />
+            <Line label="LVR (lost to arbitrage)" value={`-${fixed(p.vaultLvr)}`} tone="accent" />
+            <Line label="Rebalance cost" value={`-${fixed(p.rebalanceCost)}`} tone="accent" />
+            <Line label="Vault net" value={fixed(p.netVault)} />
+            <Line label="Full-range benchmark net" value={fixed(p.netBenchmark)} tone="muted" />
+            <Line label="Excess over the benchmark" value={fixed(p.excess)} tone="bold" />
+            <Gap />
+            <Line
+              label={`Curator cut (${demoDeployment.perfBps / 100}% of excess)`}
+              value={`${fixed(w.fee0)} ${s0} + ${fixed(w.fee1)} ${s1}`}
+              tone="accent"
+            />
+            <Line label="Your profit after the cut" value={signed(p.h - p.fee)} tone="bold" />
+          </div>
         </div>
-        <div className="flex flex-col px-4 py-2 text-sm">
-          <Line label="You deposited" value={`${fixed(p.x0Dep)} ${s0} + ${fixed(p.y0Dep)} ${s1}`} />
-          <Line label="You withdrew" value={`${fixed(w.out0)} ${s0} + ${fixed(w.out1)} ${s1}`} />
-          <Gap />
-          <Line label="Fees earned by the vault" value={`+${fixed(p.vaultFees)}`} />
-          <Line label="LVR (lost to arbitrage)" value={`-${fixed(p.vaultLvr)}`} tone="accent" />
-          <Line label="Rebalance cost" value={`-${fixed(p.rebalanceCost)}`} tone="accent" />
-          <Line label="Vault net" value={fixed(p.netVault)} />
-          <Line label="Full-range benchmark net" value={fixed(p.netBenchmark)} tone="muted" />
-          <Line label="Excess over the benchmark" value={fixed(p.excess)} tone="bold" />
-          <Gap />
-          <Line
-            label={`Curator cut (${demoDeployment.perfBps / 100}% of excess)`}
-            value={`${fixed(w.fee0)} ${s0} + ${fixed(w.fee1)} ${s1}`}
-            tone="accent"
-          />
-          <Line label="Your profit after the cut" value={signed(p.h - p.fee)} tone="bold" />
-        </div>
-      </div>
-      <p className="text-th_base-secondary text-xs">values in {s0} (token0) units at the pool's mean price</p>
-      <FeesVsLvr p={p} />
-      <Txs flow={flow} />
-      <Button variant="secondary" size="lg" className="self-start" onClick={resetFlow}>
-        <RotateCcw /> Start over
-      </Button>
+        <Tile
+          title="Fees vs LVR"
+          className="md:col-span-5"
+          footer={
+            <p className="text-th_base-secondary text-xs">
+              values in {s0} (token0) units at the pool's mean price
+            </p>
+          }
+        >
+          <FeesVsLvr p={p} />
+        </Tile>
+        <Tile title="Your transactions" variant="alt" className="md:col-span-5">
+          <Txs flow={flow} />
+          <Button variant="secondary" size="lg" className="self-start" onClick={resetFlow}>
+            <RotateCcw /> Start over
+          </Button>
+        </Tile>
+      </Bento>
     </StepFrame>
   )
 }
@@ -81,31 +95,29 @@ const Gap = () => <div className="my-1 border-th_separator border-t border-dashe
 function Txs({ flow }: { flow: DemoFlow }) {
   return (
     <div className="flex flex-col gap-1 text-sm">
-      <h2 className="font-display font-bold text-lg uppercase tracking-[0.04em]">Your transactions</h2>
       {flow.deposit && (
-        <span className="flex gap-4">
-          <span className="w-20 text-th_base-secondary">deposit</span>
-          <TxLink hash={flow.deposit.tx} label={`${TX_LABEL}${flow.deposit.tx.slice(0, 10)}…`} />
+        <span className="flex min-w-0 gap-4 break-all">
+          <span className="w-20 flex-none text-th_base-secondary">deposit</span>
+          <TxLink hash={flow.deposit.tx} />
         </span>
       )}
       {flow.withdraw && (
-        <span className="flex gap-4">
-          <span className="w-20 text-th_base-secondary">withdraw</span>
-          <TxLink hash={flow.withdraw.tx} label={`${TX_LABEL}${flow.withdraw.tx.slice(0, 10)}…`} />
+        <span className="flex min-w-0 gap-4 break-all">
+          <span className="w-20 flex-none text-th_base-secondary">withdraw</span>
+          <TxLink hash={flow.withdraw.tx} />
         </span>
       )}
     </div>
   )
 }
 
-const TX_LABEL = 'sepolia.uniscan.xyz/tx/'
-
 const CW = 520
-const CH = 220
-const BASE = CH - 36
 
 /** Fees against LVR, for the vault and for the full-range benchmark. */
 function FeesVsLvr({ p }: { p: Preview }) {
+  const [box, fit] = useFitHeight(CW, 180)
+  const CH = fit ?? 220
+  const BASE = CH - 36
   const hatch = `lvr${useId().replace(/[^\w-]/g, '')}`
   const groups = [
     { label: 'Vault', fees: p.vaultFees, lvr: p.vaultLvr },
@@ -116,11 +128,14 @@ function FeesVsLvr({ p }: { p: Preview }) {
   const bw = 64
 
   return (
-    <div className="flex flex-col gap-2">
-      <h2 className="font-display font-bold text-lg uppercase tracking-[0.04em]">Fees vs LVR</h2>
+    <div
+      ref={box}
+      className="relative aspect-[520/220] w-full border-2 border-ir_ink bg-ir_panel md:aspect-auto md:min-h-0 md:flex-1"
+    >
       <svg
         viewBox={`0 0 ${CW} ${CH}`}
-        className="w-full max-w-[560px] border-2 border-ir_ink bg-ir_panel"
+        preserveAspectRatio="xMidYMid meet"
+        className="absolute inset-0 size-full"
         role="img"
       >
         <title>Fees earned against LVR, vault and full-range benchmark</title>
