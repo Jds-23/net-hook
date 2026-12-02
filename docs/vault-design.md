@@ -6,9 +6,8 @@ NatSpec only on public items, so every formula, rounding direction, spec referen
 here, keyed by function name. Spec: `docs/net-v2-spec.md` §2.5 (vault rules: deposit, rebalances, drift guard,
 emergency exit, exit fee). Exit flow: `docs/exit-flow.md`.
 
-Status: phase 0 (design gate). The external ABI (`INetVault`), the `VaultMath` signatures and the `NetVault`
-skeleton are in place; `VaultMath` bodies are `revert NotImplemented();`. A prototype with the old inline
-formulas (kept outside the repo for phase 1) passes all 133 tests, `test_scenario_matchesBase` to the wei.
+Status: implemented (phases 0–2). `INetVault`, `VaultMath` and `NetVault` are final; `forge test` is green,
+`test_scenario_matchesBase` is unchanged to the wei, and both contracts are under 24,576 B.
 
 ## Layout
 
@@ -30,17 +29,46 @@ reachable as `Derived.Member` (error 9582): tests write `INetVault.Drift.selecto
 
 `NetAccountant` reads the vault through `INetVault` (its local `INetVaultState` is gone); `INetAccountant.vault()`
 returns `INetVault`, and `INetVault.accountant()` returns `INetAccountant` (circular import, interfaces only).
+The accountant's preview also uses `VaultMath.secondsInsideGrowth`, so both contracts take the same wrapping
+difference of the seconds-inside snapshot.
 
-Sizes (runtime / initcode, EIP-170 limit 24,576 B) and gas of the fixed scenario
-(`test_scenario_matchesBase`: top-up deposit, partial withdraw, rebalance, emergency withdraw):
+## Storage layout
 
-| | NetVault size | top-up | partial withdraw | rebalance | emergency |
-|---|---|---|---|---|---|
-| before (accountant rewrite final) | 16,940 / 34,271 | 729,607 | 583,267 | 667,210 | 416,491 |
-| phase 0 skeleton + prototype bodies | 17,715 / 35,031 | 731,418 (+0.2%) | 590,676 (+1.3%) | 671,927 (+0.7%) | 424,563 (+1.9%) |
+After the ERC20 slots (0–5):
 
-The skeleton's cost comes from memory structs (`TokenAmounts`, `VaultHoldings`) and from `_holdings()` reading
-`liquidity()` again per valuation. Phase 1 (agent B) should claw it back (target: within +0.5% of "before").
+| Slot | Variables | Written by |
+|---|---|---|
+| 6 | `tickLower` (int24), `tickUpper` (int24), `secondsInsideSnapshot` (uint64) | constructor, `_rebalance`, `_syncIndices`, `_snapshotRange` |
+| 7, 8 | `idleToken0`, `idleToken1` | `_takeToIdle`, `_payFromIdle`, `_redeem` |
+| 9–12 | `indices` (`VaultIndices`) | `_syncIndices`, `_chargeRebalanceCost` |
+| 13 | `lvrInsideSnapshot` | `_syncIndices`, `_snapshotRange` |
+
+Why `secondsInsideSnapshot` sits with the ticks: every action reads the tick slot before the sync writes the
+snapshot (`positionKey()`), so the write finds the slot warm. Before packing it had a slot of its own, cold at
+each sync. Measured on the fixed scenario: about 2.0k gas less per sync (no cold access), and about 19.1k less
+when the sync writes a nonzero snapshot over zero (the slot is never zero now, because the ticks share it; the
+scenario's top-up and partial withdraw show this saving). A rebalance also writes the new ticks and the snapshot
+into one slot (−4.8k). The getter, its selector and the ABI are unchanged; only the slot moved. Nothing reads
+the vault's storage by slot (`vm.load`, scripts).
+
+## Sizes and gas
+
+Sizes (runtime / initcode, EIP-170 limit 24,576 B; NetVault's initcode includes NetAccountant's) and gas of the
+fixed scenario (`test_scenario_matchesBase`: top-up deposit, partial withdraw, rebalance, emergency withdraw):
+
+| | NetVault | NetAccountant | top-up | partial withdraw | rebalance | emergency |
+|---|---|---|---|---|---|---|
+| before the rollout | 16,940 / 34,271 | 14,588 / 15,110 | 730,135 | 588,330 | 667,900 | 421,543 |
+| phase 1 | 17,663 / 34,972 | 14,588 / 15,110 | 725,607 | 585,581 | 664,349 | 416,950 |
+| phase 2 (final) | 17,632 / 35,013 | 14,660 / 15,182 | 706,741 | 566,313 | 660,015 | 414,903 |
+| final vs before | +692 / +742 | +72 / +72 | −3.2% | −3.7% | −1.2% | −1.6% |
+
+Gas moves by a few hundred between builds with no logic change: the metadata hash changes the deployed
+addresses, and with them calldata and storage keys (phase 1 measured 725,819 / 585,635 / 664,779 / 417,125 on
+its final commit). Phase 2's own changes: the slot packing (above) and `redeemedHoldingsDown` returning
+`(liquidity, idle)` instead of a `VaultHoldings` (−84 B, −244 gas per exit: no range copy, one allocation
+less). NetAccountant's +72 B: `_accrueSinceSync` reads the booked indices itself and returns them, the
+`unchecked` block in `_uncollectedFees` is narrowed, and locals are named.
 
 ## Glossary (vault additions)
 
@@ -60,7 +88,7 @@ The accountant glossary (`docs/accountant-design.md`) still applies. Additions:
 | V before: value at P̂ before a deposit or a rebalance swap | `vaultValueBefore` | `Token1` |
 | deposit value (principal at P̂) | `depositValue` | `Token1` |
 | principal paid in: −(callerDelta − feesAccrued) | `paidIn`, `VaultMath.amountsPaidIn` | `TokenAmounts` |
-| redemption: L and idle owned by `redeemed` of S shares | `VaultMath.redeemedHoldingsDown` | `VaultHoldings` |
+| redemption: L and idle owned by `redeemed` of S shares | `VaultMath.redeemedHoldingsDown` → `(redeemedLiquidity, redeemed)` | `uint128`, `TokenAmounts` |
 | rebalance swap cost at P̂ | `swapCost`, `VaultMath.swapCostAtHatUp` | `Token1` |
 | sync: poke, collect fees to idle, accrue the indices | `_syncIndices` | step |
 | range snapshot: hook inside LVR / seconds at the last sync | `lvrInsideSnapshot`, `secondsInsideSnapshot` | `GrowthX128`, `uint64` (wraps) |
@@ -98,16 +126,16 @@ Unchanged: `deposit`, `withdraw`, `emergencyWithdraw`, `unlockCallback`, `positi
 External mutators keep raw `uint256` shares, amounts and cost (they meet ERC20 balances and integrators);
 views that report accounting values return Units types (same ABI encoding).
 
-SDK (agent D): `ts/packages/sdk` (generated ABI, `actions/vault.ts`, `actions/writes.ts`, `errors.ts`, tests),
-`ts/packages/ui` (`Vault.tsx`, `Swap.tsx`), `ts/packages/cli` (`read.ts`) read `MAX_DRIFT_BPS`, `idle0/1`,
-`totalValue`, `idx`; `script/smoke7702.sh` uses only unchanged signatures.
+SDK: `ts/packages/sdk` (generated ABI, `actions/vault.ts`, `actions/writes.ts`, `errors.ts`, tests),
+`ts/packages/ui` (`Vault.tsx`, `Swap.tsx`), `ts/packages/cli` (`read.ts`) use the new names;
+`script/smoke7702.sh` uses only unchanged signatures. The bindings are generated from the final build.
 
 ## Dispatch (`unlockCallback`)
 
 ```solidity
 enum Action { Deposit, Withdraw, EmergencyWithdraw, Rebalance }
-struct DepositArgs   { address lp; uint256 amount0Max; uint256 amount1Max; uint256 minShares; }
-struct ExitArgs      { address lp; uint256 shares; address to; }            // Withdraw and EmergencyWithdraw
+struct DepositArgs   { address lp; uint256 amount0Max; uint256 amount1Max; Shares minShares; }
+struct ExitArgs      { address lp; Shares shares; address to; }            // Withdraw and EmergencyWithdraw
 struct RebalanceArgs { int24 newTickLower; int24 newTickUpper; SwapParams swapParams; }
 ```
 
@@ -116,65 +144,109 @@ Each entry point encodes once: `poolManager.unlock(abi.encode(Action.X, args))`.
 place, and the callback decodes `abi.decode(data[:32], (Action))`, then `abi.decode(data[32:], (XArgs))`. A
 dynamic field in an args struct would break this layout (it would need `abi.encode(action, abi.encode(args))`).
 `abi.decode` reverts on an out-of-range enum value, and only the vault encodes, so the old trailing `revert()`
-is gone: the last branch is `Rebalance`. The two exits share `ExitArgs` (identical fields); results return as
-`abi.encode(TokenAmounts)`, which is the same bytes as `(uint256, uint256)`.
+is gone: the last branch is `EmergencyWithdraw`. The two exits share `ExitArgs` (identical fields) and
+`_unlockExit`; results return as `abi.encode(TokenAmounts)`, which is the same bytes as `(uint256, uint256)`.
+
+Before dispatching, the callback reads the position's liquidity once, runs the sync and builds the holdings:
+
+```solidity
+uint128 positionLiquidity = liquidity();
+SqrtPriceX96 sqrtPriceHat = _syncIndices(positionLiquidity);
+VaultHoldings memory holdings = _holdings(positionLiquidity);
+```
+
+Every flow takes `holdings` and `sqrtPriceHat` from here as arguments; none reads `liquidity()` or P̂ again.
+
+- **One P̂ per action.** `_syncIndices` reads P̂ once (after the poke when L > 0) and returns it. The value is
+  the one every later step of the action would read: with L > 0 the poke has run the hook's `_touch` for this
+  block, and `_touch` meters once per block (`lastBlock == block.number` returns), so no later pool call in
+  the same unlock (liquidity add or removal, swap, pay, take) can close a window and move P̂. With L = 0 the
+  read happens before any pool call of the unlock: a deposit values at that P̂, as the old code, which read
+  P̂ before its liquidity add; a rebalance is simplification 2a (below); an exit cannot run (L = 0 ⇔ S = 0).
+- **Holdings stay valid until the flow changes them.** `holdings` is built after the sync, so it includes the
+  fees the sync just took to idle; the poke does not change L. Each flow values and splits `holdings` before
+  its first `_redeem`, `_removeAllLiquidity` or `_addLiquidity`, the only steps that change L or idle (apart
+  from the sync). After those steps no flow reads `holdings` again, except `_rebalance`, which reads only
+  `holdings.liquidity` to remove all of it.
 
 ## Flows (named steps)
 
-Every action first runs **`_syncIndices`** (in `unlockCallback`):
-1. `liquidity() == 0` → return (nothing to poke or accrue; see simplification 4).
+**`_syncIndices(positionLiquidity)`** (every action, in `unlockCallback`):
+1. L = 0 → return `_sqrtPriceHat()` (nothing to poke or accrue; see simplification 4).
 2. `_modifyLiquidity(0)`: the poke; the hook's `_touch` meters this block, v4 returns the position's fees.
-3. `_takeToIdle(collected)` → `fees`; `collectedFees = VaultMath.amountsValueDown(fees, P̂)` (P̂ read after the poke).
+3. `_takeToIdle(collected)` → `fees`; `sqrtPriceHat = _sqrtPriceHat()` (read after the poke);
+   `collectedFees = VaultMath.amountsValueDown(fees, P̂)`.
 4. `hook.lvrGrowthInside(range)` → `lvrInsideNow`, `secondsInsideNow`.
-5. `VaultIdx.accrue(indices, collectedFees, lvrInsideNow − lvrInsideSnapshot, VaultMath.secondsInsideGrowth(...), L, S)`.
-6. Write `indices`, `lvrInsideSnapshot`, `secondsInsideSnapshot` once.
+5. `VaultIdx.accrue(updated, collectedFees, lvrInsideNow − lvrInsideSnapshot, VaultMath.secondsInsideGrowth(...), L, S)`
+   on a memory copy of `indices`.
+6. Write `indices`, `lvrInsideSnapshot`, `secondsInsideSnapshot` once each; return P̂.
 
-**`deposit(amount0Max, amount1Max, minShares)`** → `_deposit(DepositArgs)`:
-1. `sqrtPriceHat = _sqrtPriceHat()`.
-2. `VaultMath.requireWithinDrift(_sqrtPriceLive(), sqrtPriceHat, maxDriftBps)`.
-3. `vaultValueBefore = VaultMath.vaultValueDown(_holdings(), sqrtPriceHat)`.
-4. `paidIn = _addLiquidity(lp, amountsMax)`: `_liquidityForAmounts` at the live price → `ZeroLiquidity` if 0;
-   `_modifyLiquidity(+L)`; `NotRegistered` unless the hook registered the position; `_snapshotRange` if the
-   vault was empty; `paidIn = VaultMath.amountsPaidIn(callerDelta, feesAccrued)`; `_pay` from the LP;
-   `_takeToIdle(feesAccrued)` (0 right after the poke).
+**`deposit(amount0Max, amount1Max, minShares)`** → `_deposit(DepositArgs, holdings, sqrtPriceHat)`:
+1. `sqrtPriceLive = _sqrtPriceLive()`; `VaultMath.requireWithinDrift(sqrtPriceLive, sqrtPriceHat, maxDriftBps)`.
+2. `vaultValueBefore = VaultMath.vaultValueDown(holdings, sqrtPriceHat)`.
+3. `paidIn = _addLiquidity(lp, amountsMax, sqrtPriceLive)`: `_liquidityForAmounts` at the live price →
+   `ZeroLiquidity` if 0; `_modifyLiquidity(+L)`; `NotRegistered` unless the hook registered the position;
+   `paidIn = VaultMath.amountsPaidIn(callerDelta, feesAccrued)`; `_pay` from the LP; `_takeToIdle(feesAccrued)`
+   (0 right after the poke).
+4. `holdings.liquidity == 0` (the vault was empty) → `_snapshotRange()`.
 5. `depositValue = VaultMath.amountsValueDown(paidIn, sqrtPriceHat)`.
 6. `minted = VaultMath.sharesForDepositDown(depositValue, vaultValueBefore, S)`.
 7. `_requireMintable(minted, minShares)`: `ZeroShares`, `Slippage`.
 8. `_mint(lp, minted)`.
-9. `_bookDeposit`: `accountant.onDeposit(lp, paidIn, sqrtPriceHat, sharesBefore = balance − minted)` → ℓ_f; emit `Deposited`.
+9. `_bookDeposit`: `accountant.onDeposit(lp, paidIn, sqrtPriceHat, sharesBefore = balance − minted)` → ℓ_f;
+   emit `Deposited`.
 
-**`withdraw(shares, to)`** → `_withdraw(ExitArgs)`:
+Why the live price is read once (step 1) and reused for the liquidity add (step 3): nothing between the two
+reads swaps (the sync's poke has zero liquidity delta and does not move the price), so a second `getSlot0`
+would return the same value.
+
+Why `_snapshotRange` is a step of `_deposit` and not of `_addLiquidity`: only the deposit into an empty vault
+and the reinvest after a rebalance start a new position, and both say so at the call site. Taking the
+snapshot after `_addLiquidity`'s pay and take (instead of right after its `modifyLiquidity`, as the old code
+did) reads the same values: `sync`, `settle` and `take` on the pool manager do not call the hook, so
+`lvrGrowthInside` cannot change between the two points.
+
+**`withdraw(shares, to)`** → `_withdraw(ExitArgs, holdings, sqrtPriceHat)`:
 1. `sharesBefore = _requireRedeemable(lp, shares)` (`InsufficientShares` if 0 or above the balance).
-2. `sqrtPriceHat`; `atHat = _valuationAt(sqrtPriceHat)` = `(√P̂, V(P̂))`.
+2. `atHat = _valuationAt(holdings, sqrtPriceHat)` = `(√P̂, V(P̂))`.
 3. `VaultMath.requireWithinDrift(_sqrtPriceLive(), sqrtPriceHat, maxDriftBps)`.
 4. `charged = accountant.onWithdraw(lp, shares, sharesBefore, atHat)`.
-5. `_settleExit(args, sqrtPriceHat, charged)`.
+5. `_settleExit(args, holdings, sqrtPriceHat, charged)`.
 
-**`emergencyWithdraw(shares, to)`** → `_emergencyWithdraw(ExitArgs)`: as `withdraw` without step 3; step 4 is
-`accountant.onEmergencyWithdraw(lp, shares, sharesBefore, atHat, atLive = _valuationAt(_sqrtPriceLive()))`.
+**`emergencyWithdraw(shares, to)`** → `_emergencyWithdraw(ExitArgs, holdings, sqrtPriceHat)`: as `withdraw`
+without step 3; step 4 is `accountant.onEmergencyWithdraw(lp, shares, sharesBefore, atHat,
+atLive = _valuationAt(holdings, _sqrtPriceLive()))`.
 
 **`_settleExit`** (both exits):
-1. `redeemed = _redeem(shares)`: `part = VaultMath.redeemedHoldingsDown(_holdings(), shares, S)`; remove
-   `part.liquidity` (`_modifyLiquidity(−ΔL)`, `_takeToIdle`); `redeemed = part.idle + taken`; idle −= redeemed.
+1. `redeemed = _redeem(holdings, shares)`: `(redeemedLiquidity, redeemed) = VaultMath.redeemedHoldingsDown(holdings,
+   shares, S)`; if `redeemedLiquidity > 0`, `_removeLiquidity` (`_modifyLiquidity(−ΔL)`, `_takeToIdle`) and add
+   what it took to `redeemed`; idle −= redeemed.
 2. `_burn(lp, shares)`.
 3. `fee = VaultMath.feeInTokensDown(charged.fee, redeemed, sqrtPriceHat)`; `_send(curator, fee)`.
 4. `paidOut = redeemed − fee`; `_send(to, paidOut)`.
 5. Emit `ExitFee(lp, fee, E', H)` and `Withdrawn(lp, shares, paidOut)`.
 
-**`rebalance(newTickLower, newTickUpper, swapParams)`** (curator only, `NotCurator`) → `_rebalance(RebalanceArgs)`:
-1. `vaultValueBefore = VaultMath.vaultValueDown(_holdings(), P̂)` (fees just collected by the sync included).
-2. `_removeAllLiquidity()` into idle.
-3. `swapCost = amountSpecified == 0 ? 0 : _swapIdle(swapParams)`: `poolManager.swap`;
-   `VaultMath.swapCostAtHatUp(swapDelta, P̂)` (P̂ read after the swap; see simplification 2a);
+**`rebalance(newTickLower, newTickUpper, swapParams)`** (curator only, `NotCurator`) → `_rebalance(RebalanceArgs,
+holdings, sqrtPriceHat)`:
+1. `vaultValueBefore = VaultMath.vaultValueDown(holdings, P̂)` (fees just collected by the sync included).
+2. `_removeAllLiquidity(holdings.liquidity)` into idle.
+3. `swapCost = amountSpecified == 0 ? 0 : _swapIdle(swapParams, P̂)`: `poolManager.swap`;
+   `VaultMath.swapCostAtHatUp(swapDelta, P̂)` (the sync's P̂, simplification 2a);
    `_payFromIdle(VaultMath.amountsOwedByVault(swapDelta))`; `_takeToIdle(swapDelta)`.
 4. `VaultMath.requireRebalanceCostWithinCap(swapCost, vaultValueBefore, maxRebalanceCostBps)`.
 5. Write the new range.
-6. `_reinvestIdle()`: `_addLiquidity(address(this), idle)` if any idle.
+6. `_reinvestIdle()`: if any idle, `_addLiquidity(address(this), idle, _sqrtPriceLive())` (live price read
+   after the swap), then `_snapshotRange()`.
 7. `_chargeRebalanceCost(swapCost)`: `indices.rebalanceCostPerShare += VaultIdx.rebalanceCostPerShareUp(cost, S)`.
 8. Emit `Rebalanced`.
 
-**Views.** `totalValueAtHat()` = `VaultMath.vaultValueDown(_holdings(), P̂)` (no uncollected fees; the
-accountant's `previewExitFee` adds them). `positionKey()`, `liquidity()` as before.
+Why the reinvest always snapshots the new range: the vault holds liquidity only in its current range, and
+step 2 removed all of it, so the position on the new range is empty before step 6 (also when the new range
+equals the old one). Its inside LVR and seconds must count from now. With no idle to reinvest the vault ends
+with L = 0; the next sync returns early, and the next deposit snapshots (deposit step 4).
+
+**Views.** `totalValueAtHat()` = `VaultMath.vaultValueDown(_holdings(liquidity()), P̂)` (no uncollected fees;
+the accountant's `previewExitFee` adds them). `positionKey()`, `liquidity()` as before.
 
 ## `VaultMath`: formulas, rounding, safety
 
@@ -189,13 +261,18 @@ LPs, round against the one acting (depositor, withdrawer) and for the ones stayi
 | `amountsValueDown(amounts, s)` | P·amount0 (⌊⌋) + amount1 | ⌊⌋: a deposit is worth less (fewer shares, favours existing LPs); collected fees book lower (curator fees down) | §2.5 unit of account | `NetMath.value0(x, s, false) + y` |
 | `vaultValueDown(holdings, s)` | `NetMath.positionValue(L, lo, hi, s)` (v4 amount deltas ⌊⌋, token0 ⌊⌋) + `amountsValueDown(idle, s)` | ⌊⌋. As the rebalance cap's V: stricter cap (against the curator). As exit V: lower H, lower fee (LP). As the deposit's V before: slightly more shares for the depositor (≤ 1 wei of value per rounding, the one depositor-favouring direction; see simplification 3) | §2.5 H, #23 V | `_vaultValue` |
 | `sharesForDepositDown(depositValue, vaultValueBefore, S)` | S = 0: shares = depositValue (1 share = 1 wei of token1 at P̂); else ⌊depositValue·S/V⌋ | ⌊⌋: favours existing LPs. S > 0 with V = 0 reverts (mulDiv by 0); unreachable while L = 0 ⇔ S = 0 | §2.5 shares at P̂ | inline in `_deposit` |
-| `redeemedHoldingsDown(holdings, redeemed, S)` | ⌊L·redeemed/S⌋, ⌊idle_i·redeemed/S⌋; range copied | ⌊⌋: favours the LPs who stay; the last exit (redeemed = S) takes everything exactly | §2.5 Emergency exit (in-kind, pro rata) | first half of `_redeem` |
-| `feeInTokensDown(fee, redeemed, ŝ)` | v = ⌈P̂·r0⌉ + r1; fee' = min(fee, v); fee_i = ⌊r_i·fee'/v⌋ | v ⌈⌉ and fee_i ⌊⌋: the split never exceeds the fee or the amounts (LP) | §2.5 "takes the fee in tokens ... caps it" | `NetMath.splitFee` |
+| `redeemedHoldingsDown(holdings, redeemed, S)` → `(liquidity, idle)` | ⌊L·redeemed/S⌋, ⌊idle_i·redeemed/S⌋ | ⌊⌋: favours the LPs who stay; the last exit (redeemed = S) takes everything exactly | §2.5 Emergency exit (in-kind, pro rata) | first half of `_redeem` |
+| `feeInTokensDown(fee, redeemed, ŝ)` | fee = 0 → (0, 0); v = ⌈P̂·r0⌉ + r1; v = 0 → (0, 0); fee' = min(fee, v); fee_i = ⌊r_i·fee'/v⌋ | v ⌈⌉ and fee_i ⌊⌋: the split never exceeds the fee or the amounts (LP) | §2.5 "takes the fee in tokens ... caps it" | `NetMath.splitFee` (deleted; `test/VaultMath.t.sol` keeps a verbatim copy as oracle) |
 | `swapCostAtHatUp(swapDelta, ŝ)` | paid = ⌈P̂·paid0⌉ + paid1; received = ⌊P̂·recv0⌋ + recv1; max(paid − received, 0) | cost ⌈⌉: more cost booked to the curator side and a stricter cap (LP) | §2.5 Rebalances | `_swap` valuation |
 | `amountsPaidIn(callerDelta, feesAccrued)` | per token −(callerDelta − feesAccrued) | exact | v4 `modifyLiquidity` deltas | inline in `_addLiquidity` |
 | `amountsOwedToVault(delta)` | per token max(delta, 0) | exact | v4 sign convention (+ = owed to caller) | `_takeToIdle` conditions |
 | `amountsOwedByVault(delta)` | per token max(−delta, 0) | exact | v4 sign convention | `_swap` paid side |
-| `secondsInsideGrowth(now, snapshot)` | now − snapshot mod 2^64 | exact | §2.4 inside values | `unchecked` in `_sync` |
+| `secondsInsideGrowth(now, snapshot)` | now − snapshot mod 2^64 | exact | §2.4 inside values | `unchecked` in `_sync` and in the accountant's `_accrueSinceSync` |
+
+Why `feeInTokensDown` returns early twice: with fee = 0 there is nothing to split, and the early return skips
+two mulDivs on every exit that pays no fee. With a redeemed value v = 0 (nothing redeemed, or token0 dust worth
+0 at P̂ with no token1) the split would divide by 0; there is nothing to take the fee from, so the fee in
+tokens is (0, 0). Both returns give the same result as the deleted `NetMath.splitFee`.
 
 Safety reasons (each `unchecked` block and each cast; in code they carry only the bare forge-lint line):
 
@@ -203,10 +280,11 @@ Safety reasons (each `unchecked` block and each cast; in code they carry only th
 |---|---|---|
 | `secondsInsideGrowth` | `unchecked { now − snapshot }` on `uint64` | Intended wrap: the hook's seconds-inside is a wrapping accumulator (like v4 fee growth); the true growth between two syncs is < 2^64 s, so the modular difference is exact. |
 | `redeemedHoldingsDown` | `uint128(⌊L·redeemed/S⌋)` | redeemed ≤ S (checked by `_requireRedeemable` before), so the result ≤ L < 2^128. |
-| `amountsPaidIn` | `uint256(−int256(principalDelta.amountN()))` ×2 | `callerDelta − feesAccrued` is checked int128 arithmetic (BalanceDelta `-`); adding liquidity makes each principal delta ≤ 0, so the negation (in int256, no overflow even at int128.min) is ≥ 0. |
-| `amountsOwedToVault` | `uint256(int256(delta.amountN()))` ×2 | cast only inside `if (amountN > 0)`. |
-| `amountsOwedByVault` | `uint256(−int256(delta.amountN()))` ×2 | cast only inside `if (amountN < 0)`; negation in int256 cannot overflow for an int128. |
+| `amountsPaidIn` | checked `callerAmount − feeAmount` per token (int128), then `uint256(−int256(principal))` | The subtraction is checked int128 arithmetic, one token at a time (`_principalPaid`): an overflow panics (0x11), as the old code's per-token subtraction did. Adding liquidity makes each principal delta ≤ 0, so the negation (in int256, no overflow even at int128.min) is ≥ 0. |
+| `amountsOwedToVault` | `uint256(int256(delta.amountN()))` ×2 | cast only after `amountN <= 0` returned 0. |
+| `amountsOwedByVault` | `uint256(−int256(delta.amountN()))` ×2 | cast only after `amountN >= 0` returned 0; negation in int256 cannot overflow for an int128. |
 | `requireWithinDrift` | checked `mulDivRoundingUp(gap, s + ŝ, ŝ) · 10⁴` | the early `gap > ŝ` revert bounds the quotient by ≈ 3ŝ < 2^162, ×10⁴ < 2^176; s + ŝ < 2^161. Valid for any cap < 300% (the cap is ≤ 10%). |
+| `requireWithinDrift` | ŝ = 0 | With s > 0 the early `gap > ŝ` check reverts `Drift`. With s = ŝ = 0 the `mulDivRoundingUp` divides by 0 and reverts in FullMath. Unreachable: the hook sets P̂ at pool initialisation from the initial tick (`sqrtAtMeanUp`, > 0), and every v4 sqrt price is ≥ `MIN_SQRT_PRICE` > 0. |
 | `requireRebalanceCostWithinCap` | checked `cost·10⁴`, `V·bps` | real values are far below 2^242; an overflow would revert (the safe direction). |
 | `NetVault._toLiquidityDelta` | `int256(uint256(uint128))`, then negated by callers | lossless widening; −(< 2^128) fits int256. Not flagged by forge-lint. |
 | `NetVault._settleExit` | checked `redeemed − fee` | `feeInTokensDown` caps each fee_i at r_i. |
@@ -215,92 +293,60 @@ Safety reasons (each `unchecked` block and each cast; in code they carry only th
 No first-depositor inflation: idle is tracked in `idleToken0/1`, not read from `balanceOf(this)`, so a direct
 token donation does not move V; shares are non-transferable.
 
-## Proposed model simplifications (for the gate; none implemented)
+## Model simplifications (decided at the phase 0 gate)
 
-1. **Drift check form: compare ticks instead of prices.** Not recommended.
+1. **Drift check form: compare ticks instead of prices.** Not adopted.
    - Current: `⌈|s − ŝ|·(s + ŝ)/ŝ⌉·10⁴ ≤ maxDriftBps·ŝ` with an early `gap > ŝ` revert.
    - Proposed: `|liveTick − hatTick| ≤ maxDriftTicks` (1 tick ≈ 1 bp).
-   - Why simpler: no mulDiv, no early-out reasoning, one comparison.
    - Impact: P̂ is not a tick (rounded-up sqrt of a Q8 mean); flooring both to ticks moves the boundary by up
      to ~1 bp either way, so the guard can pass at cap + 1 bp. `NetInvariant`'s exact `driftBypass` check needs
      a tolerance; caps become tick counts, not bps.
-   - Risk: low-medium; the current form is exact, already documented and fuzzed. Keep it.
+   - Risk: low-medium; the current form is exact, documented and fuzzed.
 2. **Rebalance cost measurement.**
-   - 2a. **Read P̂ once per rebalance** (for V before and for the swap cost). Recommended.
-     - Current: V uses P̂ read before the swap; the cost reads P̂ again after the swap.
-     - Why simpler: one price for both sides of the cap; one hook call fewer.
+   - 2a. **Read P̂ once per rebalance** (for V before and for the swap cost). Adopted.
+     - Before: V used P̂ read before the swap; the cost read P̂ again after the swap.
      - Impact: none when L > 0 (the sync's poke already ran the hook's `_touch` this block, and `_touch`
        runs once per block, so the swap cannot close a window). With L = 0 the swap's touch can close a
        window; then S = 0 (L = 0 ⇔ S = 0), a nonzero cost already reverts in `rebalanceCostPerShareUp`, so no
        fee or cap outcome changes.
-     - Risk: none found.
-   - 2b. **Cost as V(P̂) before − V(P̂) after the whole rebalance.** Not recommended.
-     - Why simpler on paper: drops `swapCostAtHatUp` and the delta sign split.
+   - 2b. **Cost as V(P̂) before − V(P̂) after the whole rebalance.** Not adopted.
      - Impact: the new position is valued at P̂ while its tokens went in at the live price, so V after
        moves with the range shape and p vs P̂, not only with the swap: an honest roll can show a "cost", and a
-       curator can shape ranges to show a gain that offsets a bad swap.
-     - Risk: high (gameable). Keep the per-swap measurement.
-3. **Deposit share math.** None worthwhile.
+       curator can shape ranges to show a gain that offsets a bad swap. Gameable.
+3. **Deposit share math.** None adopted.
    - Current: S = 0 → shares = value; else ⌊value·S/V_before⌋, both at P̂ after the sync collected fees.
-   - Candidates looked at: virtual shares/offset (ERC-4626 style) is not needed (no donation path, see
-     above); valuing V_before up (⌈⌉) would remove the one depositor-favouring rounding, but it changes the
-     scenario by ≤ 1 share-wei and adds a second valuation function; L-based shares would misprice idle.
-   - Optional: `vaultValueUp` for the deposit's V_before (≤ 1 wei per deposit toward existing LPs). Low value.
-4. **The sync guard (`liquidity() == 0 → return`).** None worthwhile.
+   - Virtual shares/offset (ERC-4626 style) are not needed (no donation path, see above); valuing V_before
+     up (⌈⌉) would remove the one depositor-favouring rounding (≤ 1 wei per deposit), but changes the scenario
+     by ≤ 1 share-wei and adds a second valuation function; L-based shares would misprice idle.
+4. **The sync guard (`L == 0 → return`).** Kept.
    - It is required: v4 reverts a zero-delta poke on an empty position, and there is nothing to accrue.
      `VaultIdx.accrue`'s own `S = 0` guard is unreachable from the vault (L > 0 ⇒ S > 0) but the accountant's
      preview shares it; keep both.
-5. **Drop the ERC20 base for the non-transferable share.** For decision.
+5. **Drop the ERC20 base for the non-transferable share.** Not adopted (open question 1).
    - Current: `NetVault is ERC20` (solmate); `transfer`/`transferFrom` revert, but `approve`, `allowance`,
      `permit`, `nonces`, `DOMAIN_SEPARATOR` stay in the ABI with no use.
    - Proposed: own `balanceOf`/`totalSupply` and `_mint`/`_burn`, keep `name`/`symbol`/`decimals` and the
-     `Transfer` event for wallets and indexers.
-   - Why simpler: one interface (`NetVault is INetVault`, no `INetVaultCore`), errors and events back on the
-     contract, smaller bytecode, no dead approval/permit surface.
+     `Transfer` event for wallets and indexers. One interface (`NetVault is INetVault`, no `INetVaultCore`),
+     errors and events back on the contract, smaller bytecode, no dead approval/permit surface.
    - Impact: no accounting change; integrators that call `approve`/`permit` (none known) break.
-   - Risk: low; a minimal share token is ~30 lines that must emit `Transfer` correctly.
 
-## Work split (phase 1)
+## History
 
-Frozen for phase 1: `src/interfaces/INetVault.sol` and the `VaultMath` signatures, structs and NatSpec. Any
-change goes through the coordinator. All agents follow the comment ban in the files they create or rewrite.
-Prototype bodies (old formulas, passes 133/133):
-`/private/tmp/claude-504/-Users-devaf-woerk-hookathon-research-net-hook/64792218-4bc2-4037-a94b-5f9ea0462a73/scratchpad/VaultMath.proto.sol`.
-
-- **A: `src/vault/VaultMath.sol` + `test/VaultMath.t.sol`.** Fill the bodies (the prototype is the reference;
-  write them readably), delete `NotImplemented`. Tests fuzz every function against verbatim copies of the old
-  inline formulas (as `test/VaultIdx.t.sol` does) and pin the edges: drift at exactly the cap, gap > ŝ,
-  cost equal to the cap, cap 0, S = 0 shares, redeeming all shares returns all holdings, fee capped at the
-  amounts, delta sign splits incl. int128.min/max. Decide with the coordinator whether `NetMath.splitFee`
-  is deleted (then `feeInTokensDown` holds the body).
-- **B: `src/NetVault.sol`.** Final rewrite against the frozen `INetVault` and `VaultMath`: flows as the named
-  steps above, no comments, Units internally. Recover the gas and size of the table above (read `liquidity()`
-  once per action, avoid re-building `VaultHoldings`). Behaviour must stay wei-exact
-  (`test_scenario_matchesBase`), incl. the read order of P̂ (unless simplification 2a is approved).
-- **C: tests** (`test/NetVault.t.sol`, `test/NetInvariant.t.sol`, `test/NetAccountant.t.sol`,
-  `test/BatchExecutor.t.sol`, `test/utils/*`). Phase 0 added only shims (renamed getters,
-  `INetVault.X.selector`, `NetAccountant(address(vault.accountant()))`, `.totalValueAtHat().raw()`). Port to
-  the new names properly: hold the vault as `INetVault` where only the ABI is used, type reads with Units,
-  rename test helpers that mirror the old names (`REBAL_BPS`, `_sHat`), add tests for the new error args
-  (`DriftCapTooHigh(uint16)`). New tests and helpers follow the comment ban.
-- **D: `ts/**` and `script/**`.** Regenerate the SDK ABI; apply the renames above in `sdk`, `ui`, `cli` and
-  their tests; scripts already compile (only `accountant()`'s type changed); check `script/smoke7702.sh`.
-
-Phase 2 (integration): `docs/exit-flow.md` and spec §2.5 to the new names (`_syncIndices`,
-`requireWithinDrift`, `maxDriftBps`, `maxRebalanceCostBps`), final sizes and gas in this doc,
-`docs/accountant-design.md` cross-references.
-
-Acceptance: `forge build` and `forge test` green; `test_scenario_matchesBase` unchanged to the wei; NetVault
-under 24,576 B; the comment check in `docs/code-style.md` prints nothing.
+- Phase 0: comment ban, `INetVault`, `VaultMath` signatures, `NetVault` skeleton with enum dispatch; a
+  prototype with the old inline formulas passed every test.
+- Phase 1 (four agents): `VaultMath` bodies with tests that fuzz each rule against verbatim copies of the
+  old formulas (`test/VaultMath.t.sol`); `NetVault` rewritten as named steps (liquidity and P̂ read once per
+  action and passed to each flow, the live price reused between the drift guard and the liquidity add,
+  simplification 2a, `_snapshotRange` moved out of `_addLiquidity`); tests and SDK ported to the new ABI.
+- Phase 2 (integration): `secondsInsideSnapshot` packed with the ticks; `redeemedHoldingsDown` returns
+  `(liquidity, idle)`; `NetMath.splitFee` and `NetMath.fullRangeLiquidity` deleted (tests keep oracle copies);
+  the accountant's preview reuses `VaultMath.secondsInsideGrowth`; bindings regenerated; this doc brought up
+  to date.
 
 ## Open questions
 
-1. Approve the renames beyond the requested ones: `totalValue → totalValueAtHat` (typed `Token1`),
-   `lvrInsideSnapX128 → lvrInsideSnapshot` (typed), `secondsInsideSnap → secondsInsideSnapshot`, the three
-   error renames (new selectors) and the `DriftCapTooHigh(uint16)` argument?
-2. Keep the `INetVaultCore` / `INetVault` split, or adopt simplification 5 (drop the ERC20 base)?
-3. The ban as written removes contract, library, interface and struct headers (NatSpec only on public
-   functions, events, errors, public state variables). Confirm, or allow a one-line `@title` header.
-4. Adopt simplification 2a (read P̂ once per rebalance)?
-5. Should agent C strip comments from the existing test files it ports, or only keep new tests comment-free?
-6. Gas/size budget for phase 1 (proposed: within +0.5% of the pre-rollout scenario gas).
+1. Keep the `INetVaultCore` / `INetVault` split, or adopt simplification 5 (drop the ERC20 base)?
+2. The comment ban's diff check in the phase 2 brief
+   (`rg --pcre2 '^\+.*(//(?!/| SPDX| forge-lint)|/\*)'`) also matches every added `///` line, because
+   `.*` lets the match start at the second slash. A check that skips NatSpec:
+   `rg --pcre2 '^\+.*(?<![/:])//(?!/| SPDX| forge-lint)|^\+.*/\*'`. Adopt it in `docs/code-style.md`?

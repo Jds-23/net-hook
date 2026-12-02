@@ -40,7 +40,7 @@ the glossary in `docs/accountant-design.md`.
   `spec §x.y`. Vault and hook code: the design doc's per-function table holds the formula, the rounding
   and the spec section; NatSpec on public items says only what they do.
 - [ ] **Named steps over in-place mutation.** State changes happen through named library steps on a
-  storage pointer (`account.checkpoint(...)`, `account.mergeTopUp(...)`), each doing one thing the
+  storage pointer (`account.crystallise(...)`, `account.mergeTopUp(...)`), each doing one thing the
   spec names. No helper silently mutates a memory struct that the caller later writes back.
 - [ ] **Compute in memory, write each slot once.** A step that needs intermediate values (accrue,
   then zero; accrue, then scale) builds them in a memory struct and commits once. Writing 0 → x → 0
@@ -70,8 +70,8 @@ NatSpec-heavy rules in the checklist above.
   internal or private functions, or tests.
 - **`///` NatSpec only on external and public functions, events, errors and public state variables**
   (`@inheritdoc` counts). No NatSpec on internal or private functions, structs, enums, constants, or on
-  contract, library and interface headers. Library functions that form a library's API (`VaultMath`) count
-  as public-facing: their NatSpec says what they compute, in one or two lines.
+  contract, library and interface headers. Internal library functions count as internal, including a
+  library's API (`VaultMath`): no NatSpec; what they compute is a row of the design doc's per-function table.
 - **Allowed tooling lines**: `// SPDX-License-Identifier: ...` and a bare
   `// forge-lint: disable-next-line(unsafe-typecast)`, with no reason line above it.
 - **The "why" lives in the design doc** (`docs/vault-design.md`): the formula as computed with ⌊ ⌋ / ⌈ ⌉,
@@ -85,7 +85,7 @@ NatSpec-heavy rules in the checklist above.
 Check (must print nothing):
 
 ```
-rg -n --pcre2 '^\s*//(?!/| SPDX| forge-lint)|/\*' src/NetVault.sol src/vault src/interfaces/INetVault.sol
+rg -n --pcre2 '^\s*//(?!/| SPDX| forge-lint)|/\*' src/NetVault.sol src/vault src/interfaces/INetVault.sol test/VaultMath.t.sol
 ```
 
 ## Solidity gotchas met while applying this

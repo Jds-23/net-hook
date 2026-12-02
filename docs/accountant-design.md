@@ -21,15 +21,16 @@ src/NetAccountant.sol            storage, onlyVault, vault hooks, views, reads o
 
 Sizes (runtime / initcode, EIP-170 limit 24,576 B):
 
-| Contract | `main` | phase 1 | final |
-|---|---|---|---|
-| NetAccountant | 13,880 / 14,387 | 14,725 / 15,247 | 14,588 / 15,110 |
-| NetVault | 16,533 / 33,141 | 16,868 / 34,336 | 16,940 / 34,271 |
+| Contract | `main` | phase 1 | final | after the vault rollout |
+|---|---|---|---|---|
+| NetAccountant | 13,880 / 14,387 | 14,725 / 15,247 | 14,588 / 15,110 | 14,660 / 15,182 |
+| NetVault | 16,533 / 33,141 | 16,868 / 34,336 | 16,940 / 34,271 | 17,632 / 35,013 |
 
 Gas of the fixed scenario (`test_scenario_matchesBase`, `forge test --gas-report`), final vs `main`: top-up
 deposit 729,607 vs 726,520 (+0.4%), partial withdraw 583,267 vs 575,759 (+1.3%), rebalance 667,210 vs
 666,869 (+0.05%), emergency withdraw 416,491 vs 404,388 (+3.0%). Most of the exit cost is the extra account
 slot (below) and quoting from storage twice. Typing the vault indices moved each call by under 400 gas.
+The vault rollout's sizes and gas: `docs/vault-design.md`.
 A naive "checkpoint, then zero" top-up cost +43.7k, hence the write-once rule in `LpAccount`.
 
 ## Glossary
@@ -46,7 +47,7 @@ A naive "checkpoint, then zero" top-up cost +43.7k, hence the write-once rule in
 | Λ_G (lvrGrowthGlobal) | `BenchmarkIndices.lvrIndex`, `benchmark.lvrIndexSnapshot` | `GrowthX128` |
 | Φ_G + Λ_G (benchmark fee index) | `BenchmarkIndices.feeIndex`, `benchmark.feeIndexSnapshot` | `GrowthX128` |
 | accruedF | `benchmark.fees − benchmark.lvr` | `Token1` each |
-| idx.fee / lvr / lsec / cost | `VaultIndices.feesPerShare / lvrPerShare / liquiditySecondsPerShareX64 / rebalanceCostPerShare` (`NetVault.idx`) | `GrowthX128` (lsec: `uint256` X64, wraps) |
+| idx.fee / lvr / lsec / cost | `VaultIndices.feesPerShare / lvrPerShare / liquiditySecondsPerShareX64 / rebalanceCostPerShare` (`NetVault.indices`) | `GrowthX128` (lsec: `uint256` X64, wraps) |
 | x0Dep, y0Dep | `principal.token0`, `principal.token1` | `uint256` raw tokens |
 | hwmCarry | `hurdleCarry` | `Token1` |
 | entryTs | `entryTimestamp` | `uint32` seconds |
@@ -109,12 +110,11 @@ imported `Account` inside every test contract.
 | `open(AccountState storage, VaultIndices, BenchmarkIndices)` | precondition: account closed (all fields 0); writes entry = now, snapshots = now | `entryTs == 0` branch of `onDeposit` |
 | `accruedSince(AccountState storage, VaultIndices, BenchmarkIndices, Shares lpShares) view → Accruals` | totals incl. the open segment; writes nothing | arithmetic of `_checkpoint` |
 | `crystallise(AccountState storage, Accruals, VaultIndices, BenchmarkIndices)` | store totals, move snapshots (one write per slot) | write half of `_checkpoint` |
-| `checkpoint(AccountState storage, VaultIndices, BenchmarkIndices, Shares lpShares)` | `crystallise(accruedSince(...))` | `_checkpoint` |
 | `mergeTopUp(AccountState storage, VaultIndices, BenchmarkIndices, Shares sharesBeforeTopUp, bool crystalliseHurdle)` | accrue at old shares; past MIN_HOLD move max(net_f, 0) into `hurdleCarry`, zero the benchmark totals; commit once | `_merge` |
 | `addPrincipal(AccountState storage, uint256 amount0, uint256 amount1, SqrtPriceX96 sqrtPriceHat) → uint128` | principal += amounts; ℓ_f += ⌈value⌉ at P̂ / (2√P̂) | tail of `onDeposit` |
 | `keepFraction(AccountState storage, Accruals accruedAtSharesBefore, VaultIndices, BenchmarkIndices, Shares keptShares, Shares sharesBefore)` | scale accruals in memory, commit once; scale principal, ℓ_f, carry | `_checkpoint` + `_scale` (partial exit) |
 | `close(AccountState storage)` | delete the account | `delete lps[lp]` |
-| `benchmarkLiquidityUp(Token1 value, SqrtPriceX96) pure → uint128` | ⌈value·2^96/(2√P̂)⌉, saturating | `NetMath.fullRangeLiquidity` (accountant use) |
+| `benchmarkLiquidityUp(Token1 value, SqrtPriceX96) pure → uint128` | ⌈value·2^96/(2√P̂)⌉, saturating | `NetMath.fullRangeLiquidity` (deleted; `test/LpAccount.t.sol` and `NetRef` keep copies) |
 
 ### `ExitFee` (pure; replaces `_exitState`, `_pnlSinceEntry`, `_exitFeeAt`, `NetMath.perfFee`)
 
@@ -133,14 +133,14 @@ imported `Account` inside every test contract.
 | `pnlVsHodl(Token1 lpValue, Token1 hodlValue) → int256` | H | inline in `_exitFeeAt` |
 | `performanceFee(int256 E', int256 H, Token1 dust, uint16 perfBps, Shares redeemed, Shares lpSharesBefore) → Token1` | (E' > 0 ∧ H > dust) ? ⌊⌊min(E', H)·redeemed/before⌋·bps/10⁴⌋ : 0 | `NetMath.perfFee` |
 | `quote(PnlSinceEntry, Token1 hurdleCarry, Principal, Valuation, Redemption, uint16 perfBps) → ExitQuote` | fee + E' + H at one valuation | `_exitFeeAt` |
-| `higherFee(ExitQuote a, ExitQuote b) → ExitQuote` | larger fee, `a` on a tie | emergency comparison |
+| `higherFee(ExitQuote atHatQuote, ExitQuote atLiveQuote) → ExitQuote` | larger fee, `atHatQuote` on a tie | emergency comparison |
 
 Structs: `PnlSinceEntry` (unchanged fields, typed `Token1`), `MeterSnapshot` (was `Exit`), `Valuation
 {sqrtPrice, vaultValue}`, `Redemption {redeemed, lpSharesBefore, totalSupply}`, `ExitQuote {fee,
 excessOverHurdle, pnlVsHodl}` (E', after the carry). In `LpAccount.sol`: `BenchmarkIndices` (was `Bench`),
 `Accruals` (new: the totals a checkpoint now would store). `VaultIndices` lives in `VaultIdx.sol`.
 
-### `VaultIdx` (pure; the vault's per-share indices, shared by `NetVault._sync` and the accountant's preview)
+### `VaultIdx` (pure; the vault's per-share indices, shared by `NetVault._syncIndices` and the accountant's preview)
 
 `VaultIndices {GrowthX128 feesPerShare, GrowthX128 lvrPerShare, uint256 liquiditySecondsPerShareX64,
 GrowthX128 rebalanceCostPerShare}` replaces the untyped `Idx {fee, lvr, lsec, cost}`. `NetVault.idx` is
@@ -156,10 +156,24 @@ formulas.
 
 ### `NetAccountant` internals (reads only)
 
-`_vaultRange`, `_lpLiquidity`, `_bookedVaultIndices` (vault `idx()`, typed), `_vaultIndicesIfSyncedNow`
-(was `_idxNow`; `_uncollectedFees`, then `_accrueSinceSync` calls `VaultIdx.accrue`), `_sqrtPriceHat`,
-`_benchmarkIndices` (was `_bench`), `_isShortHold`, `_meterSnapshot` (was `_exitState`), `_exitBooking`,
-`_quote`, `_closeOrKeepRest` (was `_closeOrShrinkAccount`), `_pendingExit`.
+`_vaultRange`, `_lpLiquidity`, `_bookedVaultIndices` (vault `indices()`, typed), `_vaultIndicesIfSyncedNow`
+(was `_idxNow`; `_uncollectedFees`, then `_accrueSinceSync`), `_sqrtPriceHat`, `_benchmarkIndices` (was
+`_bench`), `_isShortHold`, `_meterSnapshot` (was `_exitState`), `_exitBooking`, `_quote`, `_closeOrKeepRest`
+(was `_closeOrShrinkAccount`), `_pendingExit`.
+
+- `_accrueSinceSync(range, collectedFees) → VaultIndices`: the booked indices plus what
+  `NetVault._syncIndices` would book now (the fees it would collect, and the range's LVR and seconds inside
+  since the vault's range snapshots). It reads the booked indices itself and returns the result, so no
+  caller's struct is changed behind its back (`VaultIdx.accrue` updates the memory struct it is given, here
+  one this function owns). The seconds difference is `VaultMath.secondsInsideGrowth`, the vault's own
+  wrapping rule.
+- `_uncollectedFees(range)`: ⌊L·ΔfeeGrowthInside0/2^128⌋ valued at P̂ (down) + ⌊L·ΔfeeGrowthInside1/2^128⌋.
+  Only the two growth subtractions are `unchecked` (intended wrap: v4 fee growth is mod 2^256); the
+  `mulDiv`s run checked, outside the block.
+- `keepFraction` precondition: `keptShares ≤ sharesBefore` (its `uint128` cast of ℓ_f relies on it). No
+  external entry point takes `keptShares`: `_closeOrKeepRest` computes it as `sharesBefore − redeemed` in
+  checked arithmetic, which reverts if `redeemed > sharesBefore`, and the vault calls `onWithdraw` /
+  `onEmergencyWithdraw` only after `_requireRedeemable` (0 < redeemed ≤ balance = sharesBefore).
 
 ## Flows
 
@@ -224,7 +238,7 @@ path or save little. #1 is adopted (user-approved, implemented); #2–#6 are not
 2. **Short-hold vault LVR from lpLiquidity · hold instead of the L·seconds index.** Not adopted.
    - Current: §2.6 books expected LVR over the LP's L·seconds inside the range (`idx.lsec` per share, plus the open span, capped at L·hold).
    - Proposed: `vaultLvr = lpLiquidity · e(hold)`, the same formula as the benchmark.
-   - Why simpler: drops `Idx.lsec`, the vault's `secondsInsideSnap` use for it, 2 account slots, and the cap logic.
+   - Why simpler: drops `Idx.lsec`, the vault's `secondsInsideSnapshot` use for it, 2 account slots, and the cap logic.
    - Impact: over-books vault LVR when the vault was out of range during a short hold (lower fee). It also uses L at exit instead of L over the hold.
    - Risk: a curator can lower L just before short-hold exits (rebalance to a wide range) and lower the booked LVR. The integral is robust to that.
 3. **Normalise the account per share, so a partial exit is a no-op.** Not adopted.
@@ -251,6 +265,12 @@ reads better.
 - Phase 2 (integration): `ExitQuote` field and event argument renamed to `excessOverHurdle`;
   `NetMath.perfFee` deleted (`test/ExitFee.t.sol` keeps a verbatim copy as its oracle); `Idx` typed as
   `VaultIndices`; safe casts annotated for forge-lint; this doc and `docs/exit-flow.md` brought up to date.
+- Vault rollout, phase 2 (`docs/vault-design.md`): review nits. History notes ("was X", "replaces the old Y")
+  removed from NatSpec (this doc keeps the old names); single-letter locals named (`redemption`, `exitQuote`,
+  `atHatQuote` / `atLiveQuote`); `unchecked` blocks narrowed to the wrapping subtractions (`_uncollectedFees`,
+  `NetRef._accrueOpenSegment`); `_accrueSinceSync` returns its indices; `LpAccount.checkpoint` deleted (only a
+  test harness used it; it now calls `accruedSince` then `crystallise`); `NetMath.fullRangeLiquidity` deleted;
+  `NetRef` names the mean tick `meanTick`.
 
 ## Open questions
 

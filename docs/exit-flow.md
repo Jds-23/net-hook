@@ -8,24 +8,25 @@ the fee is evaluated at. Fee rule: spec §2.5.
 
 ```mermaid
 flowchart TD
-    W["withdraw(shares, to)"] -->|"unlock(WITHDRAW)"| CB
-    E["emergencyWithdraw(shares, to)"] -->|"unlock(EMERGENCY)"| CB
-    CB["unlockCallback"] --> S["_sync<br/>poke modifyLiquidity(0) → hook _touch meters the block<br/>take fees to idle, accrue idx"]
-    S -->|WITHDRAW| GW["_withdraw<br/>_requireShares → sharesBefore<br/>√P̂, V(P̂), _requireNoDrift(√P̂)"]
-    S -->|EMERGENCY| GE["_emergencyWithdraw<br/>_requireShares → sharesBefore<br/>√P̂, V(P̂), live √p from getSlot0, V(p)"]
+    W["withdraw(shares, to)"] -->|"unlock(Action.Withdraw)"| CB
+    E["emergencyWithdraw(shares, to)"] -->|"unlock(Action.EmergencyWithdraw)"| CB
+    CB["unlockCallback"] --> S["_syncIndices → √P̂<br/>poke modifyLiquidity(0) → hook _touch meters the block<br/>take fees to idle, accrue indices; then holdings"]
+    S -->|Withdraw| GW["_withdraw(args, holdings, √P̂)<br/>_requireRedeemable → sharesBefore<br/>V(P̂), requireWithinDrift(√p, √P̂)"]
+    S -->|EmergencyWithdraw| GE["_emergencyWithdraw(args, holdings, √P̂)<br/>_requireRedeemable → sharesBefore<br/>V(P̂), live √p from getSlot0, V(p)"]
     GW -->|"accountant.onWithdraw(lp, redeemed, sharesBefore, atHat)"| F["ExitQuote {fee, excessOverHurdle, pnlVsHodl}"]
     GE -->|"accountant.onEmergencyWithdraw(…, atHat, atLive)"| F
     F --> X["_settleExit"]
-    X --> R["_redeem: pro-rata idle + modifyLiquidity(−lRem), take"]
+    X --> R["_redeem: redeemedHoldingsDown → pro-rata idle + modifyLiquidity(−ΔL), take"]
     R --> B["_burn shares"]
-    B --> P["splitFee at √P̂ → curator; rest → to"]
+    B --> P["feeInTokensDown at √P̂ → curator; rest → to"]
     P --> EV["emit ExitFee, Withdrawn"]
 ```
 
-- `_sync` runs first in every unlock, so the fee is booked at the supply, liquidity and indices of this
-  sync, with the fees just collected included in V.
-- `_requireNoDrift` reverts `Drift` past `MAX_DRIFT_BPS` between the live price and P̂. The emergency path
-  skips it and pays the larger fee instead.
+- `_syncIndices` runs first in every unlock, so the fee is booked at the supply, liquidity and indices of
+  this sync, with the fees just collected included in V. The P̂ it reads and the holdings built after it are
+  passed to the exit (`docs/vault-design.md`, "Dispatch").
+- `VaultMath.requireWithinDrift` reverts `Drift` past `maxDriftBps` between the live price and P̂. The
+  emergency path skips it and pays the larger fee instead.
 - The fee is token1 value; `_settleExit` splits it into tokens at P̂ on both paths.
 
 ## Accountant
