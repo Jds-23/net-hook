@@ -48,7 +48,11 @@ export function PayoutStep() {
         <Tile variant="alt" title="Withdraw" className={p || last ? 'md:col-span-4' : 'md:col-span-12'}>
           <LiveStatus step="payout" compact />
           {!(live.errorStep === 'payout') && (
-            <Cta onClick={() => ctx && runStep('payout', ctx)} disabled={!ctx || busy}>
+            <Cta
+              className="w-full self-stretch px-4"
+              onClick={() => ctx && runStep('payout', ctx)}
+              disabled={!ctx || busy}
+            >
               {busy ? 'Withdrawing…' : 'Withdraw and see your fees'}
             </Cta>
           )}

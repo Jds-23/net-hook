@@ -7,7 +7,7 @@ import { TickChart } from './TickChart.tsx'
 
 const d = demoDeployment
 const COLS =
-  'grid grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 xl:grid-cols-[2.5rem_minmax(0,1fr)_4.5rem_4.5rem_auto]'
+  'grid grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 @lg:grid-cols-[2.5rem_minmax(0,1fr)_4.5rem_4.5rem_auto]'
 
 export function SimStep() {
   const flow = useDemoFlow()
@@ -47,14 +47,14 @@ export function SimStep() {
             </>
           }
         >
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="@container flex min-h-0 flex-1 flex-col">
             <div
               className={`${COLS} flex-none border-ir_ink border-b-2 pb-1 font-display font-bold text-xs uppercase tracking-[0.06em]`}
             >
               <span>#</span>
               <span>Tick before → low → after</span>
-              <span className="hidden text-right xl:block">Fees</span>
-              <span className="hidden text-right xl:block">LVR</span>
+              <span className="hidden text-right @lg:block">Fees</span>
+              <span className="hidden text-right @lg:block">LVR</span>
               <span className="text-right">Txs</span>
             </div>
             {Array.from({ length: d.rounds }, (_, k) => k + 1).map((i) => {
@@ -80,10 +80,10 @@ export function SimStep() {
                             ? 'trading…'
                             : '—'}
                     </span>
-                    <span className="hidden text-right font-mono text-xs tabular-nums xl:block">
+                    <span className="hidden text-right font-mono text-xs tabular-nums @lg:block">
                       {r ? tokens(r.vaultFees, 4) : ''}
                     </span>
-                    <span className="hidden text-right font-mono text-xs tabular-nums xl:block">
+                    <span className="hidden text-right font-mono text-xs tabular-nums @lg:block">
                       {r ? tokens(r.vaultLvr, 4) : ''}
                     </span>
                     <span className="flex justify-end gap-2 text-xs">
@@ -93,7 +93,7 @@ export function SimStep() {
                       {r && <TxLink hash={r.buyTx} label="buy" />}
                     </span>
                     {r && (
-                      <span className="col-span-2 col-start-2 font-mono text-th_base-secondary text-xs xl:hidden">
+                      <span className="col-span-2 col-start-2 font-mono text-th_base-secondary text-xs @lg:hidden">
                         fees {tokens(r.vaultFees, 4)} · LVR {tokens(r.vaultLvr, 4)}
                       </span>
                     )}

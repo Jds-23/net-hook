@@ -77,7 +77,7 @@ function Home() {
           </Link>
         </div>
       </header>
-      <main className="mx-auto flex min-h-0 w-full max-w-[1360px] flex-col px-4 py-4 md:overflow-hidden md:px-6 md:py-5">
+      <main className="mx-auto flex min-h-0 w-full max-w-[1060px] flex-col px-4 py-4 md:overflow-hidden md:px-6 md:py-5">
         <div className="min-h-0 flex-1">
           <Screen />
         </div>

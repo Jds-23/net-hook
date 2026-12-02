@@ -19,11 +19,11 @@ export function ResultCard() {
   return (
     <StepFrame index={7} title="Result">
       <Bento className="md:auto-rows-auto md:grid-rows-[minmax(0,1fr)_auto]">
-        <div className="flex min-h-0 flex-col overflow-hidden border-[3px] border-ir_ink bg-ir_panel p-2 outline outline-1 outline-ir_ink outline-offset-[-7px] md:col-span-6 md:row-span-2">
+        <div className="flex min-h-0 flex-col overflow-hidden border-[3px] border-ir_ink bg-ir_panel p-2 outline outline-1 outline-ir_ink outline-offset-[-7px] @container md:col-span-7 md:row-span-2">
           <div className="flex-none border-ir_ink border-b-2 px-4 py-3 font-display font-bold text-xl uppercase tracking-[0.04em]">
             {flow.name}, here is how your liquidity did
           </div>
-          <div className="flex min-h-0 flex-1 flex-col px-4 py-2 text-sm md:justify-evenly md:text-base">
+          <div className="flex min-h-0 flex-1 flex-col px-4 py-2 text-sm md:justify-evenly @2xl:text-base">
             <Line label="You deposited" value={`${fixed(p.x0Dep)} ${s0} + ${fixed(p.y0Dep)} ${s1}`} />
             <Line label="You withdrew" value={`${fixed(w.out0)} ${s0} + ${fixed(w.out1)} ${s1}`} />
             <Gap />
@@ -44,7 +44,7 @@ export function ResultCard() {
         </div>
         <Tile
           title="Fees vs LVR"
-          className="md:col-span-6"
+          className="md:col-span-5"
           footer={
             <p className="text-th_base-secondary text-xs">
               values in {s0} (token0) units at the pool's mean price
@@ -53,7 +53,7 @@ export function ResultCard() {
         >
           <FeesVsLvr p={p} />
         </Tile>
-        <Tile title="Your transactions" variant="alt" className="md:col-span-6">
+        <Tile title="Your transactions" variant="alt" className="md:col-span-5">
           <Txs flow={flow} />
           <Button variant="secondary" size="lg" className="self-start" onClick={resetFlow}>
             <RotateCcw /> Start over
@@ -98,20 +98,18 @@ function Txs({ flow }: { flow: DemoFlow }) {
       {flow.deposit && (
         <span className="flex min-w-0 gap-4 break-all">
           <span className="w-20 flex-none text-th_base-secondary">deposit</span>
-          <TxLink hash={flow.deposit.tx} label={`${TX_LABEL}${flow.deposit.tx.slice(0, 10)}…`} />
+          <TxLink hash={flow.deposit.tx} />
         </span>
       )}
       {flow.withdraw && (
         <span className="flex min-w-0 gap-4 break-all">
           <span className="w-20 flex-none text-th_base-secondary">withdraw</span>
-          <TxLink hash={flow.withdraw.tx} label={`${TX_LABEL}${flow.withdraw.tx.slice(0, 10)}…`} />
+          <TxLink hash={flow.withdraw.tx} />
         </span>
       )}
     </div>
   )
 }
-
-const TX_LABEL = 'sepolia.uniscan.xyz/tx/'
 
 const CW = 520
 
