@@ -86,13 +86,13 @@ incur adds `--format <toon|json|yaml|md|jsonl>`, `--schema`, `--llms`, and `--mc
 
 	const d = getDeployment(unichainSepolia.id)
 	const client = createPublicClient({ chain: unichainSepolia, transport: http() }).extend(netActions())
-	const lp = await client.getLp({ vault: d.vault, lp: '0x...' })
+	const lp = await client.getAccount({ vault: d.vault, lp: '0x...' })
 
 	const wallet = createWalletClient({ chain: unichainSepolia, transport: http(), account: privateKeyToAccount('0x...') })
 		.extend(netWalletActions())
 	await wallet.deposit({ vault: d.vault, token0: d.token0, token1: d.token1, amount0Max: 10n ** 19n, amount1Max: 10n ** 19n })
 
-Each action is also a standalone function that takes the client as its first argument, for example `getLp(client, { vault, lp })`. Actions return raw `bigint` values.
+Each action is also a standalone function that takes the client as its first argument, for example `getAccount(client, { vault, lp })`. Actions return raw `bigint` values.
 
 | Action | Contract | Returns |
 |---|---|---|
@@ -100,7 +100,7 @@ Each action is also a standalone function that takes the client as its first arg
 | `isRegistered` | `NetHook` | Whether one `positionKey` is registered with the meter. The hook keeps no per-position accounts; LP accounting is in the vault's `NetAccountant`. |
 | `getVault` | `NetVault` | Range, curator, `perfBps`, `maxRebalCostBps`, `maxDriftBps`, `poolId`, idle balances, liquidity, total supply, total value, `accountant` |
 | `getAccountant` | `NetVault` | The vault's `NetAccountant` address (also `Deployment.accountant`) |
-| `getLp`, `getPendingPnlSinceEntry`, `getPendingNet`, `previewExitFee` | `NetAccountant` (shares from `NetVault`) | State for one LP. Take `{ vault, lp }`; pass `accountant` too to skip the `vault.accountant()` read. |
+| `getAccount`, `getPendingPnlSinceEntry`, `getPendingNet`, `previewExitFee` | `NetAccountant` (shares from `NetVault`) | State for one LP. Take `{ vault, lp }`; pass `accountant` too to skip the `vault.accountant()` read. |
 | `getHistory`, `watchEvents` | both | Decoded events, as in the CLI |
 | `deposit`, `withdraw`, `emergencyWithdraw`, `rebalance` | `NetVault` | Transaction hash |
 | `mint` | mock ERC-20 | Transaction hash |

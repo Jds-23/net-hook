@@ -89,16 +89,18 @@ type VaultGetter =
   | 'MAX_DRIFT_BPS'
   | 'accountant'
 
-export async function getLp(client: Client, p: LpParams) {
+/** The LP's `NetAccountant` account (entryTimestamp, principal, vault side, benchmark side, hurdleCarry) plus its vault shares. */
+export async function getAccount(client: Client, p: LpParams) {
   const [account, shares] = await Promise.all([
     accountantOf(client, p).then((address) =>
-      readContract(client, { address, abi: netAccountantAbi, functionName: 'getLp', args: [p.lp] }),
+      readContract(client, { address, abi: netAccountantAbi, functionName: 'getAccount', args: [p.lp] }),
     ),
     readContract(client, { address: p.vault, abi: netVaultAbi, functionName: 'balanceOf', args: [p.lp] }),
   ])
   return { ...account, shares }
 }
 
+/** P&L since entry if the LP exited now: vaultFees, vaultLvr, rebalanceCost, benchmarkFees, benchmarkLvr (token1). */
 export async function getPendingPnlSinceEntry(client: Client, p: LpParams) {
   const address = await accountantOf(client, p)
   return readContract(client, {
@@ -120,11 +122,17 @@ export async function getPendingNet(client: Client, p: LpParams) {
 }
 
 export async function previewExitFee(client: Client, p: LpParams & { shares: bigint }) {
-  const [fee, excess, h] = await readContract(client, {
+  const quote = await readContract(client, {
     address: await accountantOf(client, p),
     abi: netAccountantAbi,
     functionName: 'previewExitFee',
     args: [p.lp, p.shares],
   })
-  return { fee, excess, h }
+  return {
+    fee: quote.fee,
+    /** E′ = net_c − max(net_f, 0) − hurdleCarry, whole account (what the fee is the min of with H). */
+    excess: quote.excessOverBenchmark,
+    /** H: P&L vs HODL at the quote's price, whole account. */
+    pnlVsHodl: quote.pnlVsHodl,
+  }
 }

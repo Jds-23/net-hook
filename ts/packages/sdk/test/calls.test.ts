@@ -27,7 +27,7 @@ test('depositCalls skips approvals the allowance covers', () => {
 test('mint → deposit → withdraw through call builders', async () => {
   const amount = parseEther('5')
   await run([mintCall({ token: d.token0, amount, to: me }), mintCall({ token: d.token1, amount, to: me })])
-  const before = (await client.getLp({ vault: d.vault, lp: me })).shares
+  const before = (await client.getAccount({ vault: d.vault, lp: me })).shares
   await run(
     depositCalls({
       vault: d.vault,
@@ -37,8 +37,8 @@ test('mint → deposit → withdraw through call builders', async () => {
       amount1Max: amount,
     }),
   )
-  const { shares } = await client.getLp({ vault: d.vault, lp: me })
+  const { shares } = await client.getAccount({ vault: d.vault, lp: me })
   expect(shares).toBeGreaterThan(before)
   await run([withdrawCall({ vault: d.vault, shares, to: me })])
-  expect((await client.getLp({ vault: d.vault, lp: me })).shares).toBe(0n)
+  expect((await client.getAccount({ vault: d.vault, lp: me })).shares).toBe(0n)
 })

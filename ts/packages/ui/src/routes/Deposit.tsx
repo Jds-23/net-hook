@@ -61,9 +61,9 @@ function Deposit() {
       if (!address || !calls || !callLabels) return
       setSent(callLabels)
       const lp = { vault: deployment.vault, lp: address }
-      const before = (await client.getLp(lp)).shares
+      const before = (await client.getAccount(lp)).shares
       await op.send(calls)
-      return (await client.getLp(lp)).shares - before
+      return (await client.getAccount(lp)).shares - before
     },
   })
 
