@@ -23,7 +23,7 @@ function LP() {
     async () => {
       // biome-ignore lint/style/noNonNullAssertion: enabled only with an address
       const p = { vault: deployment.vault, lp: lp! }
-      const account = await client.getLp(p)
+      const account = await client.getAccount(p)
       const [net, exit] = await Promise.all([
         client.getPendingNet(p),
         client.previewExitFee({ ...p, shares: account.shares }),
@@ -60,17 +60,22 @@ function LP() {
               <Row label="Shares" value={d && tokens(d.account.shares)} raw={d && String(d.account.shares)} />
               <Row
                 label="Entered"
-                value={d && (d.account.entryTs ? new Date(d.account.entryTs * 1000).toLocaleString() : '—')}
+                value={
+                  d &&
+                  (d.account.entryTimestamp
+                    ? new Date(d.account.entryTimestamp * 1000).toLocaleString()
+                    : '—')
+                }
               />
               <Row
                 label={`Deposited ${s0}`}
-                value={d && amt(d.account.x0Dep, s0)}
-                raw={d && String(d.account.x0Dep)}
+                value={d && amt(d.account.principal.token0, s0)}
+                raw={d && String(d.account.principal.token0)}
               />
               <Row
                 label={`Deposited ${s1}`}
-                value={d && amt(d.account.y0Dep, s1)}
-                raw={d && String(d.account.y0Dep)}
+                value={d && amt(d.account.principal.token1, s1)}
+                raw={d && String(d.account.principal.token1)}
               />
             </Details>
           </Screen.Section>
@@ -91,8 +96,16 @@ function LP() {
           <Screen.Section title="Exit (all shares)">
             <Details>
               <Row label="Exit fee" value={d && amt(d.exit.fee, s1)} raw={d && String(d.exit.fee)} />
-              <Row label="Excess" value={d && amt(d.exit.excess, s1)} raw={d && String(d.exit.excess)} />
-              <Row label="HODL PnL" value={d && amt(d.exit.h, s1)} raw={d && String(d.exit.h)} />
+              <Row
+                label="Excess E′ (over benchmark and carry)"
+                value={d && amt(d.exit.excess, s1)}
+                raw={d && String(d.exit.excess)}
+              />
+              <Row
+                label="HODL PnL"
+                value={d && amt(d.exit.pnlVsHodl, s1)}
+                raw={d && String(d.exit.pnlVsHodl)}
+              />
             </Details>
           </Screen.Section>
         </>

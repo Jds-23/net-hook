@@ -33,7 +33,7 @@ function Withdraw() {
 
   const lp = address && { vault: deployment.vault, lp: address }
   // biome-ignore lint/style/noNonNullAssertion: enabled only when connected
-  const balance = useNetQuery(['lp', address], () => client.getLp(lp!), !!lp)
+  const balance = useNetQuery(['lp', address], () => client.getAccount(lp!), !!lp)
   const owned = balance.data?.shares
   const tooMuch = shares !== undefined && owned !== undefined && shares > owned
 
@@ -77,8 +77,16 @@ function Withdraw() {
           {showPreview && (
             <Details>
               <Row label="Exit fee" value={p && `${tokens(p.fee)} ${s1}`} raw={p && String(p.fee)} />
-              <Row label="Excess" value={p && `${tokens(p.excess)} ${s1}`} raw={p && String(p.excess)} />
-              <Row label="HODL PnL" value={p && `${tokens(p.h)} ${s1}`} raw={p && String(p.h)} />
+              <Row
+                label="Excess E′ (over benchmark and carry)"
+                value={p && `${tokens(p.excess)} ${s1}`}
+                raw={p && String(p.excess)}
+              />
+              <Row
+                label="HODL PnL"
+                value={p && `${tokens(p.pnlVsHodl)} ${s1}`}
+                raw={p && String(p.pnlVsHodl)}
+              />
             </Details>
           )}
           <WriteGate>

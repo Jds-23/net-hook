@@ -99,7 +99,7 @@ export function registerReads(cli: NetCli) {
       const { client, addrs, fmt, wallet } = net(c.globals)
       const lp = c.args.address ?? (await wallet(c.env)).account.address
       const p = { vault: addrs.vault, lp }
-      const account = await client.getLp(p)
+      const account = await client.getAccount(p)
       const [n, f] = await Promise.all([
         client.getPendingNet(p),
         client.previewExitFee({ ...p, shares: account.shares }),
@@ -107,14 +107,14 @@ export function registerReads(cli: NetCli) {
       return {
         lp,
         shares: amount(fmt, account.shares),
-        entryTs: account.entryTs,
-        deposited0: amount(fmt, account.x0Dep),
-        deposited1: amount(fmt, account.y0Dep),
+        entryTs: account.entryTimestamp,
+        deposited0: amount(fmt, account.principal.token0),
+        deposited1: amount(fmt, account.principal.token1),
         netVault: amount(fmt, n.netVault),
         netBenchmark: amount(fmt, n.netBenchmark),
         exitFee: amount(fmt, f.fee),
         excess: amount(fmt, f.excess),
-        hodlPnl: amount(fmt, f.h),
+        hodlPnl: amount(fmt, f.pnlVsHodl),
       }
     },
   })

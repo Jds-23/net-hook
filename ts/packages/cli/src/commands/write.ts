@@ -54,7 +54,7 @@ export function registerWrites(cli: NetCli) {
       const { client, addrs, fmt, wallet } = net(c.globals)
       const w = await wallet(c.env)
       const lp = { vault: addrs.vault, lp: w.account.address }
-      const before = (await client.getLp(lp)).shares
+      const before = (await client.getAccount(lp)).shares
       const hash = await explain(() =>
         w.deposit({
           vault: addrs.vault,
@@ -66,7 +66,7 @@ export function registerWrites(cli: NetCli) {
         }),
       )
       const r = await client.waitForTransactionReceipt({ hash })
-      const after = (await client.getLp(lp)).shares
+      const after = (await client.getAccount(lp)).shares
       return { hash, status: r.status, shares: amount(fmt, after - before) }
     },
   })
@@ -88,7 +88,7 @@ export function registerWrites(cli: NetCli) {
         const w = await wallet(c.env)
         const lp = { vault: addrs.vault, lp: w.account.address }
         const shares = c.options.all
-          ? (await client.getLp(lp)).shares
+          ? (await client.getAccount(lp)).shares
           : c.args.shares
             ? parseUnits(c.args.shares, 18)
             : 0n

@@ -16,7 +16,7 @@ export function netActions() {
     isRegistered: ((p) => hook.isRegistered(client, p)) as Bind<typeof hook.isRegistered>,
     getVault: ((p) => vault.getVault(client, p)) as Bind<typeof vault.getVault>,
     getAccountant: ((p) => vault.getAccountant(client, p)) as Bind<typeof vault.getAccountant>,
-    getLp: ((p) => vault.getLp(client, p)) as Bind<typeof vault.getLp>,
+    getAccount: ((p) => vault.getAccount(client, p)) as Bind<typeof vault.getAccount>,
     getPendingPnlSinceEntry: ((p) => vault.getPendingPnlSinceEntry(client, p)) as Bind<
       typeof vault.getPendingPnlSinceEntry
     >,
