@@ -36,6 +36,10 @@ import {BatchExecutor} from "./BatchExecutor.sol";
 ///        cast send $EOA $(cat broadcast/7702/batchA.hex) --auth <executor> --account <acct>   # delegate + A
 ///        cast send $EOA $(cat broadcast/7702/batchB.hex) --account <acct>
 ///        cast send $EOA $(cat broadcast/7702/smoke.hex) --account <acct>   # optional register/deregister smoke
+///      To add a vault to a deployment built from other bytecode (CREATE2 addresses no longer match), pin it
+///      with HOOK, TOKEN0, TOKEN1, LP_ROUTER and SWAP_ROUTER: batch A is then empty, and on a live pool
+///      batch B leaves out the pool init and background liquidity. An already delegated EOA keeps its
+///      executor.
 contract Deploy7702 is Script {
     using StateLibrary for IPoolManager;
     using PoolIdLibrary for PoolKey;
@@ -67,6 +71,8 @@ contract Deploy7702 is Script {
         address vault; // clone made by the factory (CREATE2, salt scoped to the EOA)
         address accountant; // clone made by the vault at initialize (CREATE, nonce 1)
         PoolKey key;
+        bool pinned;
+        bool poolLive;
     }
 
     function run() external {
@@ -81,6 +87,8 @@ contract Deploy7702 is Script {
         require(address(p.pm).code.length > 0, "no PoolManager at POOL_MANAGER");
         require(CREATE2_DEPLOYER.code.length > 0, "no CREATE2 factory");
         _addresses(p);
+        (uint160 liveSqrtPrice,,,) = p.pm.getSlot0(p.key.toId());
+        p.poolLive = liveSqrtPrice != 0;
 
         BatchExecutor.Call[] memory a = _batchA(p);
         BatchExecutor.Call[] memory b = _batchB(p);
@@ -102,17 +110,11 @@ contract Deploy7702 is Script {
     // ------------------------------------------------------------------ addresses
 
     function _addresses(Plan memory p) internal view {
-        p.executor = _c2(bytes32(0), type(BatchExecutor).creationCode);
-        uint160 flags = uint160(
-            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
-                | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
-        );
-        (p.hook, p.hookSalt) = _mine(flags, _hookCode(p));
-        address ta = _c2(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
-        address tb = _c2(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
-        (p.t0, p.t1) = ta < tb ? (ta, tb) : (tb, ta);
-        p.lpRouter = _c2(_salt(p, "lpRouter"), _lpRouterCode(p));
-        p.swapRouter = _c2(_salt(p, "swapRouter"), _swapRouterCode(p));
+        p.executor = _delegate(p.eoa);
+        if (p.executor == address(0)) p.executor = _c2(bytes32(0), type(BatchExecutor).creationCode);
+        p.pinned = vm.envOr("HOOK", address(0)) != address(0);
+        if (p.pinned) _pinned(p);
+        else _predicted(p);
         p.key = PoolKey({
             currency0: Currency.wrap(p.t0),
             currency1: Currency.wrap(p.t1),
@@ -127,6 +129,37 @@ contract Deploy7702 is Script {
             p.vaultImpl, _vaultArgs(p), keccak256(abi.encode(p.eoa, _salt(p, "vault"))), p.factory
         );
         p.accountant = vm.computeCreateAddress(p.vault, 1);
+    }
+
+    function _pinned(Plan memory p) internal view {
+        p.hook = vm.envAddress("HOOK");
+        address tokenA = vm.envAddress("TOKEN0");
+        address tokenB = vm.envAddress("TOKEN1");
+        (p.t0, p.t1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
+        p.lpRouter = vm.envAddress("LP_ROUTER");
+        p.swapRouter = vm.envAddress("SWAP_ROUTER");
+        require(p.hook.code.length > 0, "no code at HOOK");
+        require(p.t0.code.length > 0 && p.t1.code.length > 0, "no code at TOKEN0/TOKEN1");
+        require(p.lpRouter.code.length > 0 && p.swapRouter.code.length > 0, "no code at LP_ROUTER/SWAP_ROUTER");
+    }
+
+    function _predicted(Plan memory p) internal pure {
+        uint160 flags = uint160(
+            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+        );
+        (p.hook, p.hookSalt) = _mine(flags, _hookCode(p));
+        address ta = _c2(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
+        address tb = _c2(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
+        (p.t0, p.t1) = ta < tb ? (ta, tb) : (tb, ta);
+        p.lpRouter = _c2(_salt(p, "lpRouter"), _lpRouterCode(p));
+        p.swapRouter = _c2(_salt(p, "swapRouter"), _swapRouterCode(p));
+    }
+
+    function _delegate(address eoa) internal view returns (address) {
+        bytes memory code = eoa.code;
+        if (code.length != 23 || bytes3(bytes32(code)) != 0xef0100) return address(0);
+        return address(uint160(uint256(bytes32(code)) >> 72));
     }
 
     /// @dev HookMiner.find, minus its "no code yet" filter: the first matching salt is stable across
@@ -224,6 +257,7 @@ contract Deploy7702 is Script {
     ///      the hook, so a redeploy from the same EOA (new hook bits, #18) reuses them: any of those
     ///      already on-chain is left out (the factory reverts on an occupied address).
     function _batchA(Plan memory p) internal view returns (BatchExecutor.Call[] memory c) {
+        if (p.pinned) return c;
         BatchExecutor.Call[5] memory all = [
             _create(p.hookSalt, _hookCode(p)),
             _create(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA")),
@@ -246,22 +280,34 @@ contract Deploy7702 is Script {
     }
 
     /// @dev Vault, then the EOA's setup: mint, approvals, pool init, background liquidity, first deposit.
-    function _batchB(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
-        c = new BatchExecutor.Call[](15);
+    function _batchB(Plan memory p) internal view returns (BatchExecutor.Call[] memory c) {
+        BatchExecutor.Call[15] memory all;
+        bool[15] memory include;
         uint256 i;
-        c[i++] = _create(_salt(p, "accountantImpl"), _accountantImplCode(p));
-        c[i++] = _create(_salt(p, "vaultImpl"), _vaultImplCode(p));
-        c[i++] = _create(_salt(p, "factory"), _factoryCode(p));
-        c[i++] = _call(p.factory, _createVault(p));
-        c[i++] = _call(p.t0, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
-        c[i++] = _call(p.t1, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
+        include[i] = p.accountantImpl.code.length == 0;
+        all[i++] = _create(_salt(p, "accountantImpl"), _accountantImplCode(p));
+        include[i] = p.vaultImpl.code.length == 0;
+        all[i++] = _create(_salt(p, "vaultImpl"), _vaultImplCode(p));
+        include[i] = p.factory.code.length == 0;
+        all[i++] = _create(_salt(p, "factory"), _factoryCode(p));
+        include[i] = true;
+        all[i++] = _call(p.factory, _createVault(p));
+        include[i] = true;
+        all[i++] = _call(p.t0, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
+        include[i] = true;
+        all[i++] = _call(p.t1, abi.encodeCall(MockERC20.mint, (p.eoa, 1e30)));
         address[3] memory spenders = [p.lpRouter, p.swapRouter, p.vault];
         for (uint256 j; j < 3; j++) {
-            c[i++] = _call(p.t0, abi.encodeCall(ERC20.approve, (spenders[j], type(uint256).max)));
-            c[i++] = _call(p.t1, abi.encodeCall(ERC20.approve, (spenders[j], type(uint256).max)));
+            include[i] = true;
+            all[i++] = _call(p.t0, abi.encodeCall(ERC20.approve, (spenders[j], type(uint256).max)));
+            include[i] = true;
+            all[i++] = _call(p.t1, abi.encodeCall(ERC20.approve, (spenders[j], type(uint256).max)));
         }
-        c[i++] = _call(address(p.pm), abi.encodeCall(IPoolManager.initialize, (p.key, TickMath.getSqrtPriceAtTick(0))));
-        c[i++] = _call(
+        include[i] = !p.poolLive;
+        all[i++] =
+            _call(address(p.pm), abi.encodeCall(IPoolManager.initialize, (p.key, TickMath.getSqrtPriceAtTick(0))));
+        include[i] = !p.poolLive;
+        all[i++] = _call(
             p.lpRouter,
             abi.encodeWithSignature(
                 "modifyLiquidity((address,address,uint24,int24,address),(int24,int24,int256,bytes32),bytes)",
@@ -270,8 +316,18 @@ contract Deploy7702 is Script {
                 bytes("")
             )
         );
-        c[i++] = _call(p.vault, abi.encodeCall(NetVault.deposit, (1e20, 1e20, 0)));
-        assert(i == c.length);
+        include[i] = true;
+        all[i++] = _call(p.vault, abi.encodeCall(NetVault.deposit, (1e20, 1e20, 0)));
+        assert(i == all.length);
+        uint256 n;
+        for (uint256 k; k < all.length; k++) {
+            if (include[k]) n++;
+        }
+        c = new BatchExecutor.Call[](n);
+        n = 0;
+        for (uint256 k; k < all.length; k++) {
+            if (include[k]) c[n++] = all[k];
+        }
     }
 
     /// @dev Registered add then full remove in one tx: the meter must register and deregister the range.
@@ -312,10 +368,12 @@ contract Deploy7702 is Script {
         if (p.hook.code.length == 0) console.log("gas batch A  ", _exec(p.eoa, a));
         else console.log("batch A      already on-chain, skipped");
         require(p.hook.code.length > 0 && p.lpRouter.code.length > 0 && p.swapRouter.code.length > 0, "A");
+        if (p.poolLive) console.log("pool live, batch B leaves out init and background liquidity");
         if (p.vault.code.length == 0) console.log("gas batch B  ", _exec(p.eoa, b));
         else console.log("batch B      already on-chain, skipped");
+        console.log("batch B calls", b.length);
         (uint160 sqrtP,,,) = p.pm.getSlot0(p.key.toId());
-        require(sqrtP == TickMath.getSqrtPriceAtTick(0), "pool not initialised");
+        require(sqrtP != 0, "pool not initialised");
         require(NetVault(p.vault).balanceOf(p.eoa) > 0, "no vault shares");
         require(NetVault(p.vault).curator() == p.eoa, "curator");
         require(address(NetVault(p.vault).accountant()) == p.accountant, "accountant address");

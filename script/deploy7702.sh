@@ -5,6 +5,9 @@
 #        WINDOW_LOW / WINDOW_HIGH / MIN_HOLD_FLOOR (default 600/3600/3600) pass through to the forge dry run;
 #        non-default values give a separate demo deployment (own salts), e.g. WINDOW_LOW=30 WINDOW_HIGH=30 MIN_HOLD_FLOOR=60.
 #        ADMIN (default the EOA) can call NetHook.setFeeWindow (demo only).
+#        HOOK, TOKEN0, TOKEN1, LP_ROUTER, SWAP_ROUTER (all or none) pin an existing deployment: only the
+#        vault side (impls, factory, vault, deposit) is deployed, and a live pool is not re-initialised.
+#        KEYSTORE_PWD, if set and non-empty, is used instead of the password prompt (never echoed, unset after use).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(cast chain-id --rpc-url "${RPC_URL:-https://sepolia.unichain.org}") == 1301 ]] || { echo "RPC is not Unichain Sepolia (1301)"; exit 1; }
@@ -15,7 +18,12 @@ FACTORY=0x4e59b44847b379578588920cA78FbF26c0B4956C
 OUT=broadcast/7702
 
 # cast reads ETH_PASSWORD as a password *file* path, so hand it a 0600 temp file, removed on exit.
-read -rsp "Keystore password for '$ACCOUNT': " pw; echo
+if [[ -n ${KEYSTORE_PWD:-} ]]; then
+  pw=$KEYSTORE_PWD
+else
+  read -rsp "Keystore password for '$ACCOUNT': " pw; echo
+fi
+unset KEYSTORE_PWD
 PWFILE=$(mktemp)
 trap 'rm -f "$PWFILE"' EXIT
 chmod 600 "$PWFILE"
@@ -28,7 +36,7 @@ echo "EOA: $EOA  balance: $(cast balance "$EOA" --ether --rpc-url "$RPC") ETH"
 echo "== dry run (fork) =="
 LOG=$(EOA=$EOA forge script script/Deploy7702.s.sol --rpc-url "$RPC" 2>&1) || { echo "$LOG" | tail -30; exit 1; }
 echo "$LOG" | sed -n '/== Logs ==/,/^$/p'
-addr() { echo "$LOG" | awk -v k="$1" '$1 == k { print $2; exit }'; }
+addr() { echo "$LOG" | awk -v k="$1" '$1 == k && NF == 2 { print $2; exit }'; }
 EXECUTOR=$(addr executor)
 HOOK=$(addr NetHook)
 VAULT=$(addr NetVault)
@@ -66,7 +74,7 @@ fi
 if has_code "$VAULT"; then
   echo "== 3/4 vault on-chain, skipping batch B =="
 else
-  send "3/4 batch B (vault, mint, approvals, pool, liquidity, deposit)" "$EOA" $OUT/batchB.hex
+  send "3/4 batch B (vault, mint, approvals, pool init + liquidity unless live, deposit)" "$EOA" $OUT/batchB.hex
   retry has_code "$VAULT" || { echo "no vault code at $VAULT"; exit 1; }
 fi
 echo "vault shares: $(cast call "$VAULT" 'balanceOf(address)(uint256)' "$EOA" --rpc-url "$RPC")"
