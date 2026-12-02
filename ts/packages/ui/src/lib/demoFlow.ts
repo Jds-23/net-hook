@@ -30,7 +30,7 @@ import {
   type TransactionReceipt,
   toHex,
 } from 'viem'
-import { getBlock, readContract } from 'viem/actions'
+import { getBlock, readContract, waitForTransactionReceipt } from 'viem/actions'
 import { errorMessage } from './format.ts'
 import type { SmartAccountClient } from './smartAccount.ts'
 import { executeUserOp, type UserOpState } from './userOp.ts'
@@ -80,6 +80,7 @@ export type DemoFlow = {
   rebalance?: { tx: Hex; ts: number; afterRound: number }
   lastTs?: number
   pokes: { tx: Hex; ts: number }[]
+  pending?: { label: string; userOpHash: Hex }
   preview?: Preview
   withdraw?: {
     tx: Hex
@@ -184,6 +185,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 let current: Promise<void> | undefined
 let currentGen = -1
+let activePub: Client | undefined
 
 /**
  * Runs (or resumes) the work of `step` from the persisted state. One runner at a time: a call while
@@ -193,6 +195,7 @@ export function runStep(step: Step, ctx: RunContext): Promise<void> {
   if (current) return currentGen === generation ? current : current.then(() => runStep(step, ctx))
   const gen = generation
   currentGen = gen
+  activePub = ctx.pub
   const guard = () => {
     if (gen !== generation) throw new Stopped()
   }
@@ -223,17 +226,47 @@ async function op(
 ): Promise<TransactionReceipt> {
   guard()
   setLive({ label, wait: undefined, op: { phase: 'idle' } })
-  const receipt = await executeUserOp(client, calls, (s) => setLive({ op: s }))
+  const pending = getFlow().pending
+  let receipt: TransactionReceipt | undefined
+  if (pending?.label === label) {
+    setLive({ op: { phase: 'bundling', attempt: 1, userOpHash: pending.userOpHash } })
+    const r = await client.waitForUserOperationReceipt({ hash: pending.userOpHash }).catch(() => undefined)
+    if (r?.success) {
+      receipt = r.receipt
+      setLive({ op: { phase: 'confirmed', userOpHash: pending.userOpHash, txHash: receipt.transactionHash } })
+    } else setFlow({ pending: undefined })
+    guard()
+  }
+  if (!receipt) {
+    receipt = await executeUserOp(client, calls, (s) => {
+      if (s.phase === 'bundling') setFlow({ pending: { label, userOpHash: s.userOpHash } })
+      setLive({ op: s })
+    })
+  }
+  guard()
+  if (activePub)
+    await retry(() => waitForTransactionReceipt(activePub as Client, { hash: receipt.transactionHash }))
   guard()
   return receipt
 }
 
+async function retry<T>(fn: () => Promise<T>, tries = 5): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn()
+    } catch (e) {
+      if (i >= tries) throw e
+      await sleep(500 * i)
+    }
+  }
+}
+
 async function chainNow(pub: Client) {
-  return Number((await getBlock(pub)).timestamp)
+  return Number((await retry(() => getBlock(pub))).timestamp)
 }
 
 async function blockTs(pub: Client, blockNumber: bigint) {
-  return Number((await getBlock(pub, { blockNumber })).timestamp)
+  return Number((await retry(() => getBlock(pub, { blockNumber }))).timestamp)
 }
 
 async function waitUntil(pub: Client, target: number, label: string, guard: Guard) {
@@ -251,13 +284,15 @@ async function waitUntil(pub: Client, target: number, label: string, guard: Guar
 }
 
 async function tickAt(pub: Client, poolId: Hex, blockNumber?: bigint) {
-  const [, tick] = await readContract(pub, {
-    address: demoDeployment.stateView,
-    abi: stateViewAbi,
-    functionName: 'getSlot0',
-    args: [poolId],
-    blockNumber,
-  })
+  const [, tick] = await retry(() =>
+    readContract(pub, {
+      address: demoDeployment.stateView,
+      abi: stateViewAbi,
+      functionName: 'getSlot0',
+      args: [poolId],
+      blockNumber,
+    }),
+  )
   return tick
 }
 

@@ -16,6 +16,7 @@ export type UserOpState =
 
 const MAX_RETRIES = 3
 const RETRY_DELAY_S = 3
+const CALL_GAS_MULTIPLIER = 2n
 const RETRYABLE = [
   'Invalid Smart Account nonce used for User Operation.',
   'The Paymaster contract has not been deployed.',
@@ -38,7 +39,14 @@ export async function executeUserOp(
     for (let attempt = 1; ; attempt++) {
       try {
         onState({ phase: 'sending', attempt })
-        userOpHash = await client.sendUserOperation({ callData: await client.account.encodeCalls(calls) })
+        const callData = await client.account.encodeCalls(calls)
+        const gas = await client.estimateUserOperationGas({ callData })
+        userOpHash = await client.sendUserOperation({
+          callData,
+          callGasLimit: gas.callGasLimit * CALL_GAS_MULTIPLIER,
+          verificationGasLimit: gas.verificationGasLimit,
+          preVerificationGas: gas.preVerificationGas,
+        })
         onState({ phase: 'bundling', attempt, userOpHash })
         const r = await client.waitForUserOperationReceipt({ hash: userOpHash })
         const txHash = r.receipt.transactionHash
