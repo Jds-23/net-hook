@@ -345,12 +345,12 @@ contract NetVaultTest is Test, Deployers {
         _step(1, 0);
         uint256 sh = vault.balanceOf(ALICE);
         ExitQuote memory quote = accountant.previewExitFee(ALICE, Shares.wrap(sh));
-        assertGt(quote.excessOverBenchmark, 0, "beats benchmark and hurdle (E' > 0)");
+        assertGt(quote.excessOverHurdle, 0, "beats benchmark and hurdle (E' > 0)");
         assertGt(quote.pnlVsHodl, 0, "beats HODL");
         assertGt(quote.fee.raw(), 0);
         // Read the reference before the exit: a vault's last removal can clear the range's ticks.
         NetRef.RefQuote memory refQuote = refA.exitFee(_ctx(), refA.liquidity);
-        assertApproxEqAbs(quote.excessOverBenchmark, refQuote.excessOverHurdle, 4, "E' vault == reference");
+        assertApproxEqAbs(quote.excessOverHurdle, refQuote.excessOverHurdle, 4, "E' vault == reference");
         assertApproxEqAbs(quote.pnlVsHodl, refQuote.pnlVsHodl, 4, "H vault == reference");
         (, uint256 feeValue) = _exit(ALICE, sh);
         assertApproxEqAbs(feeValue, refQuote.fee.raw(), 8, "vault fee == reference fee");
@@ -367,7 +367,7 @@ contract NetVaultTest is Test, Deployers {
         _step(1, 0);
         ExitQuote memory quote = accountant.previewExitFee(ALICE, Shares.wrap(sh));
         assertEq(quote.fee.raw(), 0);
-        assertTrue(quote.excessOverBenchmark <= 0 || quote.pnlVsHodl <= 0);
+        assertTrue(quote.excessOverHurdle <= 0 || quote.pnlVsHodl <= 0);
         (, uint256 fee) = _exit(ALICE, sh);
         assertEq(fee, 0);
     }
@@ -660,10 +660,10 @@ contract NetVaultTest is Test, Deployers {
 
     // ---------------------------------------------------------------- #22: HWM carry (top-up, partial exit)
 
-    /// @dev E' = excess − hurdleCarry of `who`'s whole account, as an exit now would book it. The quote
-    ///      reports E' (already after the carry); its field keeps the name `excessOverBenchmark`.
+    /// @dev E' = excess − hurdleCarry of `who`'s whole account, as an exit now would book it (the quote
+    ///      reports E', after the carry).
     function _ePrime(address who) internal view returns (int256) {
-        return accountant.previewExitFee(who, Shares.wrap(vault.balanceOf(who))).excessOverBenchmark;
+        return accountant.previewExitFee(who, Shares.wrap(vault.balanceOf(who))).excessOverHurdle;
     }
 
     /// @dev Withdraw `shares` of ALICE in the vault and the same fraction in the reference model.
@@ -855,10 +855,10 @@ contract NetVaultTest is Test, Deployers {
         uint256 part = bound(seed >> 40, 1, sh);
         ExitQuote memory quote = accountant.previewExitFee(ALICE, Shares.wrap(part));
         NetRef.RefQuote memory refQuote = refA.exitFee(_ctx(), uint128(uint256(refA.liquidity) * part / sh));
-        assertApproxEqAbs(quote.excessOverBenchmark, refQuote.excessOverHurdle, 1e9, "E'");
+        assertApproxEqAbs(quote.excessOverHurdle, refQuote.excessOverHurdle, 1e9, "E'");
         // H differs by design: the vault marks its collected (idle) token0 fees at today's P̂, the reference
         // at the P̂ of each collection. Compare the fee where E' binds on both sides.
-        int256 excessOverHurdle = quote.excessOverBenchmark; // E', reported after the carry
+        int256 excessOverHurdle = quote.excessOverHurdle; // E', reported after the carry
         int256 lowerPnlVsHodl = quote.pnlVsHodl < refQuote.pnlVsHodl ? quote.pnlVsHodl : refQuote.pnlVsHodl;
         if (excessOverHurdle + 1e9 < lowerPnlVsHodl) {
             assertApproxEqAbs(quote.fee.raw(), refQuote.fee.raw(), 1e9, "fee");
@@ -1028,7 +1028,7 @@ contract NetVaultTest is Test, Deployers {
         uint256 sh = vault.balanceOf(ALICE);
         ExitQuote memory quote = accountant.previewExitFee(ALICE, Shares.wrap(sh));
         assertGt(quote.fee.raw(), 0);
-        assertLt(quote.pnlVsHodl, quote.excessOverBenchmark, "H binds at P-hat (below E')");
+        assertLt(quote.pnlVsHodl, quote.excessOverHurdle, "H binds at P-hat (below E')");
         _moveTo(TickMath.getSqrtPriceAtTick(0)); // live back at the entry price
         vm.expectRevert(NetVault.Drift.selector);
         _withdraw(ALICE, sh);

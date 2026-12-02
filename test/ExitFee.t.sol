@@ -295,6 +295,23 @@ contract ExitFeeTest is Test {
         assertGe(fee.raw() + 2, FullMath.mulDiv(exactNumerator, perfBps, uint256(lpSharesBefore) * 10_000));
     }
 
+    /// @dev The pre-rewrite `NetMath.perfFee`, verbatim (deleted from src): takes the pre-carry excess and
+    ///      the carry. Kept here as the oracle that `performanceFee` and `quote` charge the same fee.
+    function _oldPerfFee(
+        int256 excess,
+        int256 h,
+        uint256 carry,
+        uint16 perfBps,
+        uint128 lRem,
+        uint128 lBefore,
+        uint256 dust
+    ) internal pure returns (uint256 fee) {
+        int256 e = excess - int256(carry);
+        if (e <= 0 || h <= 0 || uint256(h) <= dust) return 0;
+        uint256 m = uint256(e) < uint256(h) ? uint256(e) : uint256(h);
+        fee = FullMath.mulDiv(FullMath.mulDiv(m, lRem, lBefore), perfBps, 10_000);
+    }
+
     /// @dev Same result as the old `NetMath.perfFee(excess, H, carry, ...)` with E' = excess − carry.
     function testFuzz_performanceFee_matchesOldPerfFee(
         int128 excess,
@@ -314,13 +331,13 @@ contract ExitFeeTest is Test {
             Shares.wrap(redeemed),
             Shares.wrap(lpSharesBefore)
         );
-        assertEq(fee.raw(), NetMath.perfFee(excess, hodlPnl, carry, PERF_BPS, redeemed, lpSharesBefore, dust));
+        assertEq(fee.raw(), _oldPerfFee(excess, hodlPnl, carry, PERF_BPS, redeemed, lpSharesBefore, dust));
     }
 
     // ---------------------------------------------------------------- quote
 
     /// @dev quote reports E' (after the carry) and H at the valuation; the fee is unchanged from the old
-    ///      rule (`NetMath.perfFee` on the pre-carry excess and the carry).
+    ///      rule (`_oldPerfFee` on the pre-carry excess and the carry).
     function testFuzz_quote_reportsExcessOverHurdle(
         uint64 vaultFees,
         uint64 benchFees,
@@ -342,10 +359,10 @@ contract ExitFeeTest is Test {
             PERF_BPS
         );
 
-        assertEq(q.excessOverBenchmark, ExitFee.excessOverBenchmark(pnl) - int256(uint256(carry)), "reports E'");
+        assertEq(q.excessOverHurdle, ExitFee.excessOverBenchmark(pnl) - int256(uint256(carry)), "reports E'");
         int256 h = int256(uint256(vaultValue) / 2) - int256(uint256(amount1));
         assertEq(q.pnlVsHodl, h, "H");
-        uint256 oldFee = NetMath.perfFee(
+        uint256 oldFee = _oldPerfFee(
             ExitFee.excessOverBenchmark(pnl),
             h,
             carry,
@@ -364,11 +381,11 @@ contract ExitFeeTest is Test {
         Redemption memory redemption = Redemption(Shares.wrap(1e18), Shares.wrap(1e18), Shares.wrap(2e18));
 
         ExitQuote memory noCarry = ExitFee.quote(pnl, Token1.wrap(0), principal, at, redemption, PERF_BPS);
-        assertEq(noCarry.excessOverBenchmark, 100e18);
+        assertEq(noCarry.excessOverHurdle, 100e18);
         assertEq(noCarry.fee.raw(), 20e18);
 
         ExitQuote memory fullCarry = ExitFee.quote(pnl, Token1.wrap(100e18), principal, at, redemption, PERF_BPS);
-        assertEq(fullCarry.excessOverBenchmark, 0);
+        assertEq(fullCarry.excessOverHurdle, 0);
         assertEq(fullCarry.fee.raw(), 0);
         assertEq(fullCarry.pnlVsHodl, 100e18);
     }
@@ -378,10 +395,10 @@ contract ExitFeeTest is Test {
     function test_higherFee_tieKeepsFirst() public pure {
         ExitQuote memory a = ExitQuote(Token1.wrap(5), 1, 2);
         ExitQuote memory b = ExitQuote(Token1.wrap(5), 3, 4);
-        assertEq(ExitFee.higherFee(a, b).excessOverBenchmark, 1);
+        assertEq(ExitFee.higherFee(a, b).excessOverHurdle, 1);
         b.fee = Token1.wrap(6);
-        assertEq(ExitFee.higherFee(a, b).excessOverBenchmark, 3);
+        assertEq(ExitFee.higherFee(a, b).excessOverHurdle, 3);
         b.fee = Token1.wrap(4);
-        assertEq(ExitFee.higherFee(a, b).excessOverBenchmark, 1);
+        assertEq(ExitFee.higherFee(a, b).excessOverHurdle, 1);
     }
 }

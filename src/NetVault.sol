@@ -57,7 +57,8 @@ contract NetVault is ERC20, IUnlockCallback {
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
     event Rebalanced(int24 tickLower, int24 tickUpper, uint256 cost);
-    event ExitFee(address indexed lp, uint256 fee0, uint256 fee1, int256 excess, int256 hodlPnl);
+    /// @notice The exit fee charged (in tokens), E' = excess − hurdleCarry and H of the whole account.
+    event ExitFee(address indexed lp, uint256 fee0, uint256 fee1, int256 excessOverHurdle, int256 hodlPnl);
 
     uint8 internal constant DEPOSIT = 0;
     uint8 internal constant WITHDRAW = 1;
@@ -430,7 +431,7 @@ contract NetVault is ERC20, IUnlockCallback {
         out0 -= fee0;
         out1 -= fee1;
         _send(out0, out1, to);
-        emit ExitFee(lp, fee0, fee1, charged.excessOverBenchmark, charged.pnlVsHodl);
+        emit ExitFee(lp, fee0, fee1, charged.excessOverHurdle, charged.pnlVsHodl);
         emit Withdrawn(lp, shares, out0, out1);
     }
 

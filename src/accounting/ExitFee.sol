@@ -44,12 +44,11 @@ struct Redemption {
 }
 
 /// @notice An exit fee and the two quantities it is the min of (whole account, before the fraction redeemed).
-/// @dev `excessOverBenchmark` holds E' = excess − hurdleCarry, the value the fee uses (and the vault's
-///      `ExitFee` event emits). The field keeps its phase-0 name because the struct is frozen; it is NOT the
-///      pre-carry `excessOverBenchmark(pnl)`.
+///         `excessOverHurdle` is E', after the carry: the value the fee uses and the vault's `ExitFee` event
+///         emits.
 struct ExitQuote {
     Token1 fee; // PERF · min(E', H) · redeemed / lpSharesBefore, or 0
-    int256 excessOverBenchmark; // E' = net_c − max(net_f, 0) − hurdleCarry, whole account (spec "E'")
+    int256 excessOverHurdle; // E' = net_c − max(net_f, 0) − hurdleCarry, whole account (spec "E'")
     int256 pnlVsHodl; // H at the quote's price, whole account
 }
 
@@ -201,8 +200,8 @@ library ExitFee {
 
     /// @notice Performance fee for redeeming `redeemed` of `lpSharesBefore` (spec §2.5), token1:
     ///             fee = (E' > 0 && H > dust) ? ⌊⌊min(E', H) · redeemed / lpSharesBefore⌋ · perfBps / 10⁴⌋ : 0
-    ///         Both divisions round DOWN (LP-favouring). Moved from `NetMath.perfFee`, whose `excess − carry`
-    ///         is now the caller's `excessOverHurdle`.
+    ///         Both divisions round DOWN (LP-favouring). Was `NetMath.perfFee`, which took the pre-carry
+    ///         excess and the carry; the caller now passes E' = `excessOverHurdle`.
     /// @param dust H at or below this pays 0 (hodlValue / H_DUST_DIVISOR)
     function performanceFee(
         int256 excessOverHurdle_,
@@ -227,8 +226,8 @@ library ExitFee {
     ///             H         = lpValueDown(at, redemption) − hodlValue
     ///             E'        = excessOverHurdle(pnl, hurdleCarry)
     ///             fee       = performanceFee(E', H, ⌊hodlValue / 1e6⌋, ...)
-    ///         Returns the fee with E' (after the carry: the value the fee uses, and what the vault's
-    ///         `ExitFee` event emits) in `excessOverBenchmark`, and H.
+    ///         Returns the fee, E' (after the carry) and H. The quote reports E', not the pre-carry excess:
+    ///         the reported number is the one the fee is the min of.
     function quote(
         PnlSinceEntry memory pnl,
         Token1 hurdleCarry,
@@ -240,9 +239,9 @@ library ExitFee {
         Token1 hodlValue = hodlValueUp(principal, at.sqrtPrice);
         Token1 dust = Token1.wrap(hodlValue.raw() / H_DUST_DIVISOR); // ⌊hodlValue / 1e6⌋
         q.pnlVsHodl = pnlVsHodl(lpValueDown(at, redemption), hodlValue);
-        q.excessOverBenchmark = excessOverHurdle(pnl, hurdleCarry); // E'
+        q.excessOverHurdle = excessOverHurdle(pnl, hurdleCarry); // E'
         q.fee = performanceFee(
-            q.excessOverBenchmark, q.pnlVsHodl, dust, perfBps, redemption.redeemed, redemption.lpSharesBefore
+            q.excessOverHurdle, q.pnlVsHodl, dust, perfBps, redemption.redeemed, redemption.lpSharesBefore
         );
     }
 

@@ -108,29 +108,6 @@ library NetMath {
         return value0(a0, sX96, false) + a1;
     }
 
-    /// @notice Performance fee for withdrawing `lRem` of `lBefore` (spec §2.5), token1, rounded down.
-    /// @dev DEPRECATED: use `ExitFee.performanceFee` (with `ExitFee.excessOverHurdle` for `excess − carry`).
-    ///      Kept for `test/utils/NetRef.sol` until integration removes it.
-    /// @param excess net_c − max(net_f, 0) for the whole account
-    /// @param h P&L vs HODL for the whole account
-    /// @param carry negative excess carried forward (≥ 0)
-    /// @param dust H at or below this pays 0
-    /// @return fee PERF · min(φ·E', φ·H) if H > dust and E' > 0, else 0
-    function perfFee(
-        int256 excess,
-        int256 h,
-        uint256 carry,
-        uint16 perfBps,
-        uint128 lRem,
-        uint128 lBefore,
-        uint256 dust
-    ) internal pure returns (uint256 fee) {
-        int256 e = excess - int256(carry);
-        if (e <= 0 || h <= 0 || uint256(h) <= dust) return 0;
-        uint256 m = uint256(e) < uint256(h) ? uint256(e) : uint256(h);
-        fee = FullMath.mulDiv(FullMath.mulDiv(m, lRem, lBefore), perfBps, 10_000);
-    }
-
     /// @notice Split a token1-valued fee pro rata over withdrawn amounts (w0, w1), rounded down and capped
     ///         at them.
     function splitFee(uint256 fee, uint256 w0, uint256 w1, uint160 sX96)
