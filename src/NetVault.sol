@@ -55,6 +55,7 @@ contract NetVault is ERC20, IUnlockCallback {
     error DriftCapTooHigh();
     error Drift();
     error AlreadyInitialized();
+    error BadPoolId();
 
     event Deposited(address indexed lp, uint256 amount0, uint256 amount1, uint256 shares, uint128 lF);
     event Withdrawn(address indexed lp, uint256 shares, uint256 amount0, uint256 amount1);
@@ -112,6 +113,7 @@ contract NetVault is ERC20, IUnlockCallback {
         if (initialized) revert AlreadyInitialized();
         initialized = true;
         if (_c0().isAddressZero()) revert NativeUnsupported();
+        if (PoolId.unwrap(_key().toId()) != PoolId.unwrap(id())) revert BadPoolId();
         uint16 perf = perfBps();
         if (perf > hook.MAX_PERF_BPS()) revert NetHook.PerfTooHigh(perf);
         // A cap above 10% of the vault per rebalance would not stop a curator draining principal.

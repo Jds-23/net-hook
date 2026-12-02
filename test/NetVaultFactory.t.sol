@@ -14,6 +14,7 @@ import {NetVault} from "../src/NetVault.sol";
 import {NetVaultFactory} from "../src/NetVaultFactory.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {HookParams} from "./utils/HookParams.sol";
+import {LibClone} from "solady/utils/LibClone.sol";
 
 contract NetVaultFactoryTest is Test, Deployers {
     using PoolIdLibrary for PoolKey;
@@ -117,6 +118,23 @@ contract NetVaultFactoryTest is Test, Deployers {
         uint16 bad = hook.MAX_PERF_BPS() + 1;
         vm.expectRevert(abi.encodeWithSelector(NetHook.PerfTooHigh.selector, bad));
         factory.createVault(key, CURATOR, bad, -2000, 2000, 50, 50, 0);
+    }
+
+    function test_initialize_idMismatch_reverts() public {
+        bytes memory args = abi.encodePacked(
+            CURATOR,
+            bytes32(uint256(1)),
+            Currency.unwrap(key.currency0),
+            Currency.unwrap(key.currency1),
+            key.fee,
+            key.tickSpacing,
+            uint16(2000),
+            uint16(50),
+            uint16(60)
+        );
+        NetVault v = NetVault(LibClone.clone(address(vaultImpl), args));
+        vm.expectRevert(NetVault.BadPoolId.selector);
+        v.initialize(-2000, 2000);
     }
 
     function test_domainSeparator_perClone() public {
