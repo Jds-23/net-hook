@@ -23,8 +23,8 @@ Sizes (runtime / initcode, EIP-170 limit 24,576 B):
 
 | Contract | `main` | phase 1 | final |
 |---|---|---|---|
-| NetAccountant | 13,880 / 14,387 | 14,725 / 15,247 | 14,590 / 15,112 |
-| NetVault | 16,533 / 33,141 | 16,868 / 34,336 | 16,940 / 34,273 |
+| NetAccountant | 13,880 / 14,387 | 14,725 / 15,247 | 14,588 / 15,110 |
+| NetVault | 16,533 / 33,141 | 16,868 / 34,336 | 16,940 / 34,271 |
 
 Gas of the fixed scenario (`test_scenario_matchesBase`, `forge test --gas-report`), final vs `main`: top-up
 deposit 729,607 vs 726,520 (+0.4%), partial withdraw 583,267 vs 575,759 (+1.3%), rebalance 667,210 vs
@@ -106,7 +106,7 @@ imported `Account` inside every test contract.
 | Signature | Purpose | Replaces |
 |---|---|---|
 | `isOpen(AccountState storage) view → bool` | entryTimestamp ≠ 0 | `p.entryTs == 0` checks |
-| `open(AccountState storage, VaultIndices, BenchmarkIndices)` | entry = now, snapshots = now, totals 0 | `entryTs == 0` branch of `onDeposit` |
+| `open(AccountState storage, VaultIndices, BenchmarkIndices)` | precondition: account closed (all fields 0); writes entry = now, snapshots = now | `entryTs == 0` branch of `onDeposit` |
 | `accruedSince(AccountState storage, VaultIndices, BenchmarkIndices, Shares lpShares) view → Accruals` | totals incl. the open segment; writes nothing | arithmetic of `_checkpoint` |
 | `crystallise(AccountState storage, Accruals, VaultIndices, BenchmarkIndices)` | store totals, move snapshots (one write per slot) | write half of `_checkpoint` |
 | `checkpoint(AccountState storage, VaultIndices, BenchmarkIndices, Shares lpShares)` | `crystallise(accruedSince(...))` | `_checkpoint` |
@@ -120,7 +120,7 @@ imported `Account` inside every test contract.
 
 | Signature | Purpose | Replaces |
 |---|---|---|
-| `isShortHold(MeterSnapshot) → bool` | hold < MIN_HOLD | inline checks in `_merge`, `_pnlSinceEntry` |
+| `isShortHold(uint256 holdSeconds, uint256 minHoldSeconds) → bool` | hold < MIN_HOLD; the one rule, also used by `NetAccountant._isShortHold` (top-up merge) | inline checks in `_merge`, `_pnlSinceEntry` |
 | `pnlSinceEntry(Accruals, uint128 benchmarkLiquidity, uint256 lpLiquidity, MeterSnapshot) → PnlSinceEntry` | dispatch on `isShortHold` | `_pnlSinceEntry` |
 | `pnlShortHold(...same...) → PnlSinceEntry` | §2.6 expected LVR (L·s capped at L·hold; benchmark over whole hold) | short-hold branch |
 | `pnlWithExitStub(...same...) → PnlSinceEntry` | §2.4 realised + stub (vault only if in range) | stub branch |
@@ -149,7 +149,7 @@ stored as this struct; its getter keeps the selector and `uint256` outputs, only
 | Signature | Purpose | Replaces |
 |---|---|---|
 | `accrue(VaultIndices memory, Token1 collectedFees, GrowthX128 lvrInsideGrowth, uint64 secondsInside, uint128 liquidity, Shares totalSupply)` | fees ⌊·2^128/S⌋, LVR ⌈⌈L·Δ/2^128⌉·2^128/S⌉, L·s ⌈L·Δs·2^64/S⌉; wraps; no-op at S = 0 | untyped `VaultIdx.accrue(Idx, …)` |
-| `rebalanceCostPerShare(Token1 cost, Shares totalSupply) → GrowthX128` | ⌈cost·2^128/S⌉ | inline `idx.cost +=` in `NetVault._rebalance` |
+| `rebalanceCostPerShareUp(Token1 cost, Shares totalSupply) → GrowthX128` | ⌈cost·2^128/S⌉ | inline `idx.cost +=` in `NetVault._rebalance` |
 
 Bit-identical to the untyped code: `test/VaultIdx.t.sol` fuzzes both against verbatim copies of the old
 formulas.
@@ -260,5 +260,5 @@ reads better.
    under "benchmark". Still open; the gas numbers above are with 17 slots.
 3. Retype `Idx` as `VaultIndices`? Resolved: done in phase 2. The rest of NetVault and NetHook (names,
    NatSpec, casts, lint) is the later rollout.
-4. `docs/exit-flow.md` is updated. Spec §2 (`docs/net-v2-spec.md`) still names `getLp`, `Lp`, `hwmCarry` and
-   says the event carries "the excess"; update it with the NetVault rollout?
+4. Update `docs/exit-flow.md` and spec §2 to the new names? Resolved: both done (`docs/net-v2-spec.md` now
+   names `getAccount`, `AccountState`, `hurdleCarry` and says the event carries E').

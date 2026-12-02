@@ -116,7 +116,7 @@ Hook gas per transaction, hook frame only:
 | `beforeSwap`, later in the same block | 4,259 |
 | `beforeSwap` that closes a window (once per window per pool) | 54,963 |
 
-Runtime sizes: NetHook 14,310 B, NetVault 16,940 B, NetAccountant 14,590 B (EIP-170 limit 24,576 B). The deployed accountant is the pre-rewrite version (13,880 B; `getLp`, event arg `excess`).
+Runtime sizes: NetHook 14,310 B, NetVault 16,940 B, NetAccountant 14,588 B (EIP-170 limit 24,576 B). The deployed accountant is the pre-rewrite version (13,880 B; `getLp`, event arg `excess`).
 
 ## Run locally
 

@@ -16,7 +16,10 @@ the glossary in `docs/accountant-design.md`.
 - [ ] **Every mul/div names its rounding**, and a short comment or NatSpec line says who it favours:
   `mulDown`/`mulUp`, `proRataDown`/`proRataUp`, `valueToken0Down`/`Up`, `FullMath.mulDiv` (down) vs
   `mulDivRoundingUp`. Default for Net: round in the LP's favour (lower exit fee): curator fees down;
-  LVR, costs, benchmark, ℓ_f, principal and the carry up; the fee itself down.
+  LVR, costs, benchmark, ℓ_f, principal and the carry up; the fee itself down. Two deliberate exceptions,
+  kept from `main`, round down in the curator's favour by < 1 unit: the LP's liquidity
+  ⌊L · lpShares / totalSupply⌋ (`NetAccountant._lpLiquidity`, < 1 L) and the short-hold open span
+  τ + ⌊W/2⌋ (`ExitFee.pnlShortHold`, < 1 s). Name any exception like these in its NatSpec.
 - [ ] **Every `unchecked` block has a one-line reason** directly above it: either why it cannot
   overflow, or `// Intended wrap: ...` for modular indices. Keep the block as small as the reason.
 - [ ] **Every narrowing or sign-changing cast that forge-lint flags and that is safe says why**, in two
