@@ -44,7 +44,8 @@ contract LpAccountHarness {
     function checkpoint(address lp, VaultIndices memory vaultNow, BenchmarkIndices memory benchmarkNow, Shares lpShares)
         external
     {
-        accounts[lp].checkpoint(vaultNow, benchmarkNow, lpShares);
+        Accruals memory accrued = accounts[lp].accruedSince(vaultNow, benchmarkNow, lpShares);
+        accounts[lp].crystallise(accrued, vaultNow, benchmarkNow);
     }
 
     function mergeTopUp(
@@ -406,7 +407,7 @@ contract LpAccountTest is Test {
 
     // ------------------------------------------------------------------ addPrincipal / benchmarkLiquidityUp
 
-    /// @dev Principal adds; ℓ_f grows by NetMath.fullRangeLiquidity(⌈x0·P̂⌉ + y0, √P̂), as the old onDeposit.
+    /// @dev Principal adds; ℓ_f grows by the deleted NetMath.fullRangeLiquidity(⌈x0·P̂⌉ + y0, √P̂).
     function testFuzz_addPrincipal_matchesOldDeposit(uint96 amount0, uint96 amount1, uint160 sqrtPrice, uint64 l0)
         public
     {
@@ -417,8 +418,7 @@ contract LpAccountTest is Test {
 
         uint128 benchmarkLiquidity = harness.addPrincipal(LP, amount0, amount1, SqrtPriceX96.wrap(sqrtPrice));
 
-        uint128 expectedGrowth =
-            NetMath.fullRangeLiquidity(NetMath.value0(amount0, sqrtPrice, true) + amount1, sqrtPrice);
+        uint128 expectedGrowth = _oldFullRangeLiquidity(NetMath.value0(amount0, sqrtPrice, true) + amount1, sqrtPrice);
         AccountState memory state = harness.get(LP);
         assertEq(benchmarkLiquidity, uint256(l0) + expectedGrowth, "returned l_f");
         assertEq(state.benchmark.liquidity, benchmarkLiquidity, "stored l_f");
@@ -426,12 +426,12 @@ contract LpAccountTest is Test {
         assertEq(state.principal.token1, before.token1 + amount1);
     }
 
-    function testFuzz_benchmarkLiquidityUp_matchesNetMath(uint256 value, uint160 sqrtPrice) public view {
+    function testFuzz_benchmarkLiquidityUp_matchesOldFullRangeLiquidity(uint256 value, uint160 sqrtPrice) public view {
         sqrtPrice = uint160(bound(sqrtPrice, TickMath.MIN_SQRT_PRICE, TickMath.MAX_SQRT_PRICE));
         value = bound(value, 0, type(uint256).max / (1 << 96)); // keep the 512-bit quotient within uint256
         assertEq(
             harness.benchmarkLiquidityUp(Token1.wrap(value), SqrtPriceX96.wrap(sqrtPrice)),
-            NetMath.fullRangeLiquidity(value, sqrtPrice)
+            _oldFullRangeLiquidity(value, sqrtPrice)
         );
     }
 
@@ -569,5 +569,11 @@ contract LpAccountTest is Test {
         uint256 lvrShare = FullMath.mulDiv(neverExited.vaultLvr.raw(), k, w);
         assertApproxEqAbs(partThenRest.vaultFees.raw(), feesShare, 3, "fees");
         assertApproxEqAbs(partThenRest.vaultLvr.raw(), lvrShare, 3, "lvr");
+    }
+
+    function _oldFullRangeLiquidity(uint256 v, uint160 sX96) private pure returns (uint128) {
+        uint256 l = FullMath.mulDivRoundingUp(v, 1 << 96, 2 * uint256(sX96));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return l > type(uint128).max ? type(uint128).max : uint128(l);
     }
 }

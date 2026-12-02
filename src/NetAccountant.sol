@@ -13,6 +13,7 @@ import {VaultIdx, VaultIndices} from "./libraries/VaultIdx.sol";
 import {Token1, GrowthX128, SqrtPriceX96, Shares, ProRata} from "./types/Units.sol";
 import {INetAccountant} from "./interfaces/INetAccountant.sol";
 import {INetVault} from "./interfaces/INetVault.sol";
+import {VaultMath} from "./vault/VaultMath.sol";
 import {AccountState, Accruals, BenchmarkIndices, LpAccount} from "./accounting/LpAccount.sol";
 import {ExitFee, ExitQuote, MeterSnapshot, PnlSinceEntry, Redemption, Valuation} from "./accounting/ExitFee.sol";
 
@@ -146,12 +147,16 @@ contract NetAccountant is INetAccountant {
     }
 
     function _closeOrKeepRest(AccountState storage account, ExitBooking memory booking) internal {
-        Redemption memory r = booking.redemption;
-        if (r.redeemed == r.lpSharesBefore) {
+        Redemption memory redemption = booking.redemption;
+        if (redemption.redeemed == redemption.lpSharesBefore) {
             account.close();
         } else {
             account.keepFraction(
-                booking.accrued, booking.vaultNow, booking.benchmarkNow, r.lpSharesBefore - r.redeemed, r.lpSharesBefore
+                booking.accrued,
+                booking.vaultNow,
+                booking.benchmarkNow,
+                redemption.lpSharesBefore - redemption.redeemed,
+                redemption.lpSharesBefore
             );
         }
     }
@@ -177,10 +182,10 @@ contract NetAccountant is INetAccountant {
     }
 
     /// @inheritdoc INetAccountant
-    function previewExitFee(address lp, Shares redeemed) external view returns (ExitQuote memory q) {
+    function previewExitFee(address lp, Shares redeemed) external view returns (ExitQuote memory exitQuote) {
         AccountState storage account = accounts[lp];
         Shares lpShares = Shares.wrap(vault.balanceOf(lp));
-        if (!account.isOpen() || redeemed.isZero() || redeemed > lpShares) return q;
+        if (!account.isOpen() || redeemed.isZero() || redeemed > lpShares) return exitQuote;
         (PnlSinceEntry memory pnl, Token1 uncollectedFees) = _pendingExit(account, lpShares);
         Valuation memory atHat = Valuation(_sqrtPriceHat(), vault.totalValueAtHat() + uncollectedFees);
         Redemption memory redemption = Redemption(redeemed, lpShares, Shares.wrap(vault.totalSupply()));
@@ -236,22 +241,24 @@ contract NetAccountant is INetAccountant {
         view
         returns (VaultIndices memory indices, Token1 uncollectedFees)
     {
-        indices = _bookedVaultIndices();
-        if (range.liquidity == 0) return (indices, Token1.wrap(0));
+        if (range.liquidity == 0) return (_bookedVaultIndices(), Token1.wrap(0));
         uncollectedFees = _uncollectedFees(range);
-        _accrueSinceSync(indices, range, uncollectedFees);
+        indices = _accrueSinceSync(range, uncollectedFees);
     }
 
-    /// @dev Add to `booked` what `NetVault._sync` would book now: the fees collected and the range's LVR and
-    ///      seconds inside since the vault's range snapshots.
-    function _accrueSinceSync(VaultIndices memory booked, VaultRange memory range, Token1 collectedFees) internal view {
-        (uint256 lvrInsideX128, uint64 secondsInside) = hook.lvrGrowthInside(poolId, range.tickLower, range.tickUpper);
+    function _accrueSinceSync(VaultRange memory range, Token1 collectedFees)
+        internal
+        view
+        returns (VaultIndices memory indices)
+    {
+        indices = _bookedVaultIndices();
+        (uint256 lvrInsideX128, uint64 secondsInsideNow) =
+            hook.lvrGrowthInside(poolId, range.tickLower, range.tickUpper);
         GrowthX128 lvrInsideGrowth = GrowthX128.wrap(lvrInsideX128) - vault.lvrInsideSnapshot();
-        // Intended wrap: secondsInside is a wrapping inside-growth value; the difference is the growth since the sync.
-        unchecked {
-            secondsInside -= vault.secondsInsideSnapshot();
-        }
-        VaultIdx.accrue(booked, collectedFees, lvrInsideGrowth, secondsInside, range.liquidity, range.totalSupply);
+        uint64 secondsInsideGrowth = VaultMath.secondsInsideGrowth(secondsInsideNow, vault.secondsInsideSnapshot());
+        VaultIdx.accrue(
+            indices, collectedFees, lvrInsideGrowth, secondsInsideGrowth, range.liquidity, range.totalSupply
+        );
     }
 
     /// @dev ⌊L·ΔfeeGrowthInside0/2^128⌋ valued at P̂ (down) + ⌊L·ΔfeeGrowthInside1/2^128⌋, as `NetVault._sync`.
@@ -260,13 +267,15 @@ contract NetAccountant is INetAccountant {
             poolManager.getPositionInfo(poolId, vault.positionKey());
         (uint256 feeGrowthInside0, uint256 feeGrowthInside1) =
             poolManager.getFeeGrowthInside(poolId, range.tickLower, range.tickUpper);
-        uint256 fees0;
-        uint256 fees1;
+        uint256 feeGrowthInside0Delta;
+        uint256 feeGrowthInside1Delta;
         // Intended wrap: v4 fee growth wraps mod 2^256; the difference is the growth since the last poke.
         unchecked {
-            fees0 = FullMath.mulDiv(feeGrowthInside0 - feeGrowthInside0Last, range.liquidity, FixedPoint128.Q128);
-            fees1 = FullMath.mulDiv(feeGrowthInside1 - feeGrowthInside1Last, range.liquidity, FixedPoint128.Q128);
+            feeGrowthInside0Delta = feeGrowthInside0 - feeGrowthInside0Last;
+            feeGrowthInside1Delta = feeGrowthInside1 - feeGrowthInside1Last;
         }
+        uint256 fees0 = FullMath.mulDiv(feeGrowthInside0Delta, range.liquidity, FixedPoint128.Q128);
+        uint256 fees1 = FullMath.mulDiv(feeGrowthInside1Delta, range.liquidity, FixedPoint128.Q128);
         return _sqrtPriceHat().valueToken0Down(fees0) + Token1.wrap(fees1);
     }
 

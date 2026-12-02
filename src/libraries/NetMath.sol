@@ -43,15 +43,6 @@ library NetMath {
         return FullMath.mulDiv(FullMath.mulDiv(x, sX96, Q96), sX96, Q96);
     }
 
-    /// @notice Full-range liquidity worth `v` token1 at √P̂ = s/2^96: ℓ = v/(2√P̂), rounded up
-    ///         (a bigger benchmark is the LP-favouring direction for the hurdle).
-    function fullRangeLiquidity(uint256 v, uint160 sX96) internal pure returns (uint128) {
-        uint256 l = FullMath.mulDivRoundingUp(v, Q96, 2 * uint256(sX96));
-        // casting to 'uint128' is safe because the saturating branch handles larger values
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return l > type(uint128).max ? type(uint128).max : uint128(l);
-    }
-
     /// @notice Exit stub per unit liquidity (spec §2.4): LVR over the unbooked span from the centre of the
     ///         last closed window to the exit block, duration W/2 + τ. Token1 X128, rounded up.
     /// @dev Both terms are in ticks² over that span, X64 (enough fraction bits that a 1-unit rounding
@@ -110,20 +101,5 @@ library NetMath {
             a1 = SqrtPriceMath.getAmount1Delta(sLo, sHi, l, false);
         }
         return value0(a0, sX96, false) + a1;
-    }
-
-    /// @notice Split a token1-valued fee pro rata over withdrawn amounts (w0, w1), rounded down and capped
-    ///         at them.
-    function splitFee(uint256 fee, uint256 w0, uint256 w1, uint160 sX96)
-        internal
-        pure
-        returns (uint256 t0, uint256 t1)
-    {
-        if (fee == 0) return (0, 0);
-        uint256 v = value0(w0, sX96, true) + w1; // rounded up: the split never exceeds `fee`
-        if (v == 0) return (0, 0);
-        if (fee > v) fee = v;
-        t0 = FullMath.mulDiv(w0, fee, v);
-        t1 = FullMath.mulDiv(w1, fee, v);
     }
 }

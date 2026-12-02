@@ -139,7 +139,7 @@ library NetRef {
         account.principalToken1 += amount1;
         // Deposit value rounded up (a bigger ℓ_f raises the benchmark, which lowers the fee).
         uint256 depositValueUp = NetMath.value0(amount0, sqrtPriceHat.raw(), true) + amount1;
-        account.benchmarkLiquidity += NetMath.fullRangeLiquidity(depositValueUp, sqrtPriceHat.raw());
+        account.benchmarkLiquidity += _fullRangeLiquidityUp(depositValueUp, sqrtPriceHat.raw());
     }
 
     /// @notice Partial exit: crystallise, then keep `keptShares` of `sharesBefore` of the account. A full exit
@@ -201,8 +201,8 @@ library NetRef {
         uint256 windowSeconds = meter.window; // W
         uint256 secondsIntoWindow = meter.lastTs - uint256(meter.windowId) * windowSeconds; // τ
         uint256 holdSeconds = meter.lastTs - uint256(booked.entryTimestamp);
-        int24 lastTick = LvrMath.floorTick(meter.lastMeanQ8);
-        bool vaultRangeActive = booked.liquidity > 0 && booked.tickLower <= lastTick && lastTick < booked.tickUpper;
+        int24 meanTick = LvrMath.floorTick(meter.lastMeanQ8);
+        bool vaultRangeActive = booked.liquidity > 0 && booked.tickLower <= meanTick && meanTick < booked.tickUpper;
         uint160 sqrtPriceHat = now_.sqrtPriceHat.raw();
 
         if (holdSeconds < pool.hook.minHold(windowSeconds)) {
@@ -330,20 +330,25 @@ library NetRef {
         // Intended wrap: `now − snapshot` is the growth since the snapshot (modular indices; the seconds
         // counter is uint64). Adding to the accumulators cannot overflow (token1 amounts, L·seconds).
         unchecked {
-            Token1 fees0 = (now_.feeGrowthInside0 - booked.feeGrowthInside0Snapshot).mulDown(booked.liquidity);
-            Token1 fees1 = (now_.feeGrowthInside1 - booked.feeGrowthInside1Snapshot).mulDown(booked.liquidity);
-            // Fees round down (token0 fees valued at P̂, rounded down); the rest rounds up.
-            Token1 fees0Value = now_.sqrtPriceHat.valueToken0Down(fees0.raw());
-            booked.vaultFees = booked.vaultFees + fees0Value + fees1;
-            booked.vaultLvr =
-                booked.vaultLvr + (now_.lvrGrowthInside - booked.lvrGrowthInsideSnapshot).mulUp(booked.liquidity);
             booked.vaultLiquiditySeconds += uint256(booked.liquidity)
-            * uint64(now_.secondsInside - booked.secondsInsideSnapshot);
-            booked.benchmarkFees =
-                booked.benchmarkFees + (now_.feeIndex - booked.feeIndexSnapshot).mulUp(booked.benchmarkLiquidity);
-            booked.benchmarkLvr =
-                booked.benchmarkLvr + (now_.lvrIndex - booked.lvrIndexSnapshot).mulUp(booked.benchmarkLiquidity);
+            * (now_.secondsInside - booked.secondsInsideSnapshot);
         }
+        Token1 fees0 = (now_.feeGrowthInside0 - booked.feeGrowthInside0Snapshot).mulDown(booked.liquidity);
+        Token1 fees1 = (now_.feeGrowthInside1 - booked.feeGrowthInside1Snapshot).mulDown(booked.liquidity);
+        Token1 fees0Value = now_.sqrtPriceHat.valueToken0Down(fees0.raw());
+        booked.vaultFees = booked.vaultFees + fees0Value + fees1;
+        booked.vaultLvr =
+            booked.vaultLvr + (now_.lvrGrowthInside - booked.lvrGrowthInsideSnapshot).mulUp(booked.liquidity);
+        booked.benchmarkFees =
+            booked.benchmarkFees + (now_.feeIndex - booked.feeIndexSnapshot).mulUp(booked.benchmarkLiquidity);
+        booked.benchmarkLvr =
+            booked.benchmarkLvr + (now_.lvrIndex - booked.lvrIndexSnapshot).mulUp(booked.benchmarkLiquidity);
+    }
+
+    function _fullRangeLiquidityUp(uint256 value, uint160 sqrtPriceX96) private pure returns (uint128) {
+        uint256 liquidityUp = FullMath.mulDivRoundingUp(value, 1 << 96, 2 * uint256(sqrtPriceX96));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return liquidityUp > type(uint128).max ? type(uint128).max : uint128(liquidityUp);
     }
 
     function _snapshot(RefAccount storage account, Observation memory now_) private {

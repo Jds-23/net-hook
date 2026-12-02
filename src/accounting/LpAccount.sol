@@ -39,8 +39,8 @@ struct BenchmarkSide {
 }
 
 /// @notice One LP's account in a NetVault (spec §2.5: "per LP account, never per position").
-/// @dev 17 storage slots: nested structs start a new slot, so `entryTimestamp` no longer packs with ℓ_f
-///      (the old `Lp` took 16). `entryTimestamp == 0` means no account.
+/// @dev 17 storage slots: nested structs start a new slot, so `entryTimestamp` does not pack with ℓ_f.
+///      `entryTimestamp == 0` means no account.
 struct AccountState {
     uint32 entryTimestamp; // first deposit; kept across top-ups; drives the short-hold rule (§2.6)
     Principal principal;
@@ -70,10 +70,9 @@ struct Accruals {
 }
 
 /// @title LpAccount
-/// @notice Named steps on one LP account in storage: open, checkpoint, top-up merge, add principal, keep a
-///         fraction (partial exit), close. Pure bookkeeping: callers read the indices (vault and hook) and
-///         pass them in, so every step is testable without a pool. Spec §2.5; rules unchanged from the old
-///         `NetAccountant._checkpoint/_merge/_scale`.
+/// @notice Named steps on one LP account in storage: open, accrue and crystallise, top-up merge, add principal,
+///         keep a fraction (partial exit), close. Pure bookkeeping: callers read the indices (vault and hook)
+///         and pass them in, so every step is testable without a pool. Spec §2.5.
 /// @dev Rounding in every step here favours the LP (a lower exit fee): curator fees round DOWN; curator LVR,
 ///      L·seconds, rebalance cost, benchmark fees and LVR, ℓ_f, principal and the carry round UP. The two
 ///      exceptions, both curator-favouring by < 1 unit and kept from main, are at exit: the LP's liquidity
@@ -93,7 +92,7 @@ library LpAccount {
     }
 
     /// @notice Open an account now: writes entryTimestamp = block.timestamp and the snapshots = the indices
-    ///         now. Replaces the `entryTs == 0` branch of the old `onDeposit`.
+    ///         now.
     /// @dev Precondition: the account is closed or never existed (`!isOpen`), so every field is zero (`close`
     ///      deletes the whole struct). Totals, principal, ℓ_f and the carry are not written: they stay zero.
     ///      Equivalent to a checkpoint at 0 shares and ℓ_f = 0 (books nothing, moves the snapshots).
@@ -114,8 +113,8 @@ library LpAccount {
     ///          rebalanceCost         += ⌈lpShares · ΔrebalanceCostPerShare / 2^128⌉
     ///          benchmarkFees         += ⌈ℓ_f · ΔfeeIndex / 2^128⌉        (Φ_G + Λ_G)
     ///          benchmarkLvr          += ⌈ℓ_f · ΔlvrIndex / 2^128⌉        (Λ_G)
-    ///      Replaces the arithmetic of the old `_checkpoint`. Used by the views (previews) and by the exit,
-    ///      which prices the fee (once or twice) before it writes.
+    ///      Used by the views (previews) and by the exit, which prices the fee (once or twice) before it
+    ///      writes.
     function accruedSince(
         AccountState storage account,
         VaultIndices memory vaultNow,
@@ -159,19 +158,8 @@ library LpAccount {
         _moveSnapshots(account, vaultNow, benchmarkNow);
     }
 
-    /// @notice Checkpoint at `lpShares`: `crystallise(accruedSince(...))`. Replaces the old `_checkpoint`.
-    function checkpoint(
-        AccountState storage account,
-        VaultIndices memory vaultNow,
-        BenchmarkIndices memory benchmarkNow,
-        Shares lpShares
-    ) internal {
-        Accruals memory accrued = accruedSince(account, vaultNow, benchmarkNow, lpShares);
-        crystallise(account, accrued, vaultNow, benchmarkNow);
-    }
-
     /// @notice Merge a top-up into an open account (spec §2.5 "Top-up", #22), before the new lot's
-    ///         principal and ℓ_f are added. Replaces the old `_merge`.
+    ///         principal and ℓ_f are added.
     /// @dev 1. accrued = accruedSince(.., sharesBeforeTopUp) (checkpointing at the old shares and moving every
     ///         snapshot to now IS the share-weighted mean entry, Σ sᵢ·snapᵢ / Σ sᵢ, without blend rounding);
     ///      2. if `crystalliseHurdle` (hold ≥ MIN_HOLD, decided by the caller from the meter), in memory:
@@ -203,7 +191,7 @@ library LpAccount {
     /// @notice Add a deposit's principal and grow the benchmark by its value at P̂ (spec §2.5 "Deposit"):
     ///             principal += (amount0, amount1)
     ///             ℓ_f       += benchmarkLiquidityUp(⌈amount0 · P̂⌉ + amount1, √P̂)
-    ///         Returns the account's new ℓ_f. Replaces the tail of the old `onDeposit`.
+    ///         Returns the account's new ℓ_f.
     function addPrincipal(AccountState storage account, uint256 amount0, uint256 amount1, SqrtPriceX96 sqrtPriceHat)
         internal
         returns (uint128 benchmarkLiquidity)
@@ -218,7 +206,7 @@ library LpAccount {
 
     /// @notice Partial exit (spec §2.5 "HWM carry across partial withdrawals"): crystallise the account at
     ///         `sharesBefore` and keep `keptShares` / `sharesBefore` of every amount, so the remaining shares
-    ///         keep their part of any deficit. Replaces the old `_checkpoint` + `_scale` of a partial exit.
+    ///         keep their part of any deficit.
     /// @param accruedAtSharesBefore `accruedSince(account, vaultNow, benchmarkNow, sharesBefore)`, already
     ///        computed by the exit to price the fee
     /// @dev x' = x · kept / before, rounded: vault fees DOWN; vault LVR, L·seconds, rebalance cost,
@@ -256,7 +244,6 @@ library LpAccount {
 
     /// @notice Full-range liquidity worth `value` at √P̂: ℓ = ⌈value · 2^96 / (2·√P̂)⌉, saturating at
     ///         type(uint128).max. Rounded up: a bigger benchmark is a higher hurdle (LP-favouring).
-    ///         Replaces `NetMath.fullRangeLiquidity` for the accountant (same formula, same result).
     function benchmarkLiquidityUp(Token1 value, SqrtPriceX96 sqrtPriceHat)
         internal
         pure

@@ -53,7 +53,7 @@ interface INetAccountant {
 
     // ------------------------------------------------------------------ views
 
-    /// @notice The LP's stored account (all zero if none). Was `getLp`.
+    /// @notice The LP's stored account (all zero if none).
     function getAccount(address lp) external view returns (AccountState memory);
 
     /// @notice P&L since entry if `lp` exited all its shares now (fees not yet collected by the vault
