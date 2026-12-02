@@ -7,7 +7,7 @@ import {SqrtPriceMath} from "v4-core/src/libraries/SqrtPriceMath.sol";
 import {LvrMath} from "./LvrMath.sol";
 
 /// @title NetMath
-/// @notice Fixed-point arithmetic for Net's benchmark index and exit fee (fixes/net-v2-spec.md §2.4–2.6).
+/// @notice Fixed-point arithmetic for Net's benchmark index and exit fee (docs/net-v2-spec.md §2.4–2.6).
 /// @dev Units follow v4: per-unit-liquidity growth values are X128, sqrt prices are Q96, and every
 ///      value is expressed in token1 (the unit of account) using P̂ = s²/2^192, where s is the rounded-up
 ///      sqrt price of the last closed window mean.
@@ -19,17 +19,21 @@ library NetMath {
     ///      index itself. Saturates instead of reverting if ΔFG0·P̂ ≥ 2^256 (only reachable with more than
     ///      2^128 token0 of fees per unit liquidity), so the meter can never revert a swap.
     function phiFeeIncrement(uint256 dFG0X128, uint256 dFG1X128, uint160 sX96) internal pure returns (uint256 inc) {
-        // Each step multiplies by s/Q96; above 1 it can grow, so check against max·Q96/s first.
-        uint256 lim = sX96 > Q96 ? FullMath.mulDiv(type(uint256).max, Q96, sX96) : type(uint256).max;
-        uint256 b;
-        if (dFG0X128 >= lim) {
-            b = type(uint256).max;
+        // Each step multiplies by s/2^96; when s > 2^96 that grows the value, so an input at or above
+        // ⌊max · 2^96 / s⌋ could overflow the step: saturate instead.
+        uint256 maxStepInput = sX96 > Q96 ? FullMath.mulDiv(type(uint256).max, Q96, sX96) : type(uint256).max;
+        uint256 fee0InToken1X128; // ⌈⌈ΔFG0 · s / 2^96⌉ · s / 2^96⌉ = ΔFG0·P̂ rounded up, or max
+        if (dFG0X128 >= maxStepInput) {
+            fee0InToken1X128 = type(uint256).max;
         } else {
-            uint256 a = FullMath.mulDivRoundingUp(dFG0X128, sX96, Q96);
-            b = a >= lim ? type(uint256).max : FullMath.mulDivRoundingUp(a, sX96, Q96);
+            uint256 afterFirstStep = FullMath.mulDivRoundingUp(dFG0X128, sX96, Q96); // up
+            fee0InToken1X128 = afterFirstStep >= maxStepInput
+                ? type(uint256).max
+                : FullMath.mulDivRoundingUp(afterFirstStep, sX96, Q96); // up
         }
+        // Intended wrap: the increment is added to a mod-2^256 index, so wrapping here is the same wrap.
         unchecked {
-            inc = b + dFG1X128;
+            inc = fee0InToken1X128 + dFG1X128;
         }
     }
 
@@ -61,17 +65,23 @@ library NetMath {
         pure
         returns (uint256)
     {
-        int256 d = int256(lastTick) * 256 - int256(lastMeanQ8);
-        uint256 dm = uint256(d * d); // < 2^58
+        int256 displacementQ8 = int256(lastTick) * 256 - int256(lastMeanQ8); // d, 1/256 tick
+        uint256 displacementSqQ16 = uint256(displacementQ8 * displacementQ8); // d², < 2^58
         // (τ + W/2)/(τ + W/3) = 3(2τ + W) / (2(3τ + W)); the 2^32/2^16 scale folds into the numerator.
-        // dm·3(2τ+W) < 2^58·2^15; × 2^48 inside mulDiv's 512-bit product.
-        uint256 partialX64 = FullMath.mulDivRoundingUp(dm * 3 * (2 * tau + W), 1 << 48, 2 * (3 * tau + W));
+        // d²·3(2τ+W) < 2^58·2^15; × 2^48 inside mulDiv's 512-bit product. Rounded up (more LVR).
+        uint256 partialX64 =
+            FullMath.mulDivRoundingUp(displacementSqQ16 * 3 * (2 * tau + W), 1 << 48, 2 * (3 * tau + W));
         uint256 rateSpanX64 = uint256(rateX32) * (2 * tau + W) << 31; // rateX32 · (τ + W/2) · 2^32, exact
-        uint256 m = partialX64 > rateSpanX64 ? partialX64 : rateSpanX64;
-        if (m == 0) return 0;
-        int24 t = lastTick < TickMath.MAX_TICK ? lastTick + 1 : lastTick;
-        uint256 sAvg = (uint256(sMeanX96) + uint256(TickMath.getSqrtPriceAtTick(t)) + 1) >> 1;
-        return FullMath.mulDivRoundingUp(FullMath.mulDivRoundingUp(m, LvrMath.K_X128, 1 << 64), sAvg, Q96);
+        uint256 ticksSqX64 = partialX64 > rateSpanX64 ? partialX64 : rateSpanX64; // max(partial, rate)
+        if (ticksSqX64 == 0) return 0;
+        int24 tickAbove = lastTick < TickMath.MAX_TICK ? lastTick + 1 : lastTick;
+        // Mean of √P̂ and √P(lastTick + 1), rounded up.
+        uint256 sqrtPriceAvgX96 = (uint256(sMeanX96) + uint256(TickMath.getSqrtPriceAtTick(tickAbove)) + 1) >> 1;
+        // ticks² → token1 per L: · K / 2^64, then · √P / 2^96, both rounded up (more LVR).
+        return
+            FullMath.mulDivRoundingUp(
+                FullMath.mulDivRoundingUp(ticksSqX64, LvrMath.K_X128, 1 << 64), sqrtPriceAvgX96, Q96
+            );
     }
 
     /// @notice Expected LVR per unit liquidity over `secs` at the EWMA rate (spec §2.6), token1 X128, up.
@@ -99,6 +109,8 @@ library NetMath {
     }
 
     /// @notice Performance fee for withdrawing `lRem` of `lBefore` (spec §2.5), token1, rounded down.
+    /// @dev DEPRECATED: use `ExitFee.performanceFee` (with `ExitFee.excessOverHurdle` for `excess − carry`).
+    ///      Kept for `test/utils/NetRef.sol` until integration removes it.
     /// @param excess net_c − max(net_f, 0) for the whole account
     /// @param h P&L vs HODL for the whole account
     /// @param carry negative excess carried forward (≥ 0)
@@ -121,7 +133,11 @@ library NetMath {
 
     /// @notice Split a token1-valued fee pro rata over withdrawn amounts (w0, w1), rounded down and capped
     ///         at them.
-    function splitFee(uint256 fee, uint256 w0, uint256 w1, uint160 sX96) internal pure returns (uint256 t0, uint256 t1) {
+    function splitFee(uint256 fee, uint256 w0, uint256 w1, uint160 sX96)
+        internal
+        pure
+        returns (uint256 t0, uint256 t1)
+    {
         if (fee == 0) return (0, 0);
         uint256 v = value0(w0, sX96, true) + w1; // rounded up: the split never exceeds `fee`
         if (v == 0) return (0, 0);
