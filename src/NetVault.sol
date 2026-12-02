@@ -85,6 +85,8 @@ contract NetVault is ERC20, INetVaultCore {
     /// @inheritdoc INetVaultCore
     int24 public tickUpper;
     /// @inheritdoc INetVaultCore
+    uint64 public secondsInsideSnapshot;
+    /// @inheritdoc INetVaultCore
     uint256 public idleToken0;
     /// @inheritdoc INetVaultCore
     uint256 public idleToken1;
@@ -92,8 +94,6 @@ contract NetVault is ERC20, INetVaultCore {
     VaultIndices public indices;
     /// @inheritdoc INetVaultCore
     GrowthX128 public lvrInsideSnapshot;
-    /// @inheritdoc INetVaultCore
-    uint64 public secondsInsideSnapshot;
 
     constructor(
         IPoolManager poolManager_,
@@ -327,10 +327,11 @@ contract NetVault is ERC20, INetVaultCore {
         internal
         returns (TokenAmounts memory redeemed)
     {
-        VaultHoldings memory part = VaultMath.redeemedHoldingsDown(holdings, redeemedShares, Shares.wrap(totalSupply));
-        redeemed = part.idle;
-        if (part.liquidity > 0) {
-            TokenAmounts memory taken = _removeLiquidity(part.liquidity);
+        uint128 redeemedLiquidity;
+        (redeemedLiquidity, redeemed) =
+            VaultMath.redeemedHoldingsDown(holdings, redeemedShares, Shares.wrap(totalSupply));
+        if (redeemedLiquidity > 0) {
+            TokenAmounts memory taken = _removeLiquidity(redeemedLiquidity);
             redeemed.amount0 += taken.amount0;
             redeemed.amount1 += taken.amount1;
         }

@@ -62,15 +62,13 @@ library VaultMath {
     function redeemedHoldingsDown(VaultHoldings memory holdings, Shares redeemed, Shares totalSupply)
         internal
         pure
-        returns (VaultHoldings memory part)
+        returns (uint128 liquidity, TokenAmounts memory idle)
     {
-        part.tickLower = holdings.tickLower;
-        part.tickUpper = holdings.tickUpper;
         uint256 liquidityPart = ProRata.down(holdings.liquidity, redeemed, totalSupply);
         // forge-lint: disable-next-line(unsafe-typecast)
-        part.liquidity = uint128(liquidityPart);
-        part.idle.amount0 = ProRata.down(holdings.idle.amount0, redeemed, totalSupply);
-        part.idle.amount1 = ProRata.down(holdings.idle.amount1, redeemed, totalSupply);
+        liquidity = uint128(liquidityPart);
+        idle.amount0 = ProRata.down(holdings.idle.amount0, redeemed, totalSupply);
+        idle.amount1 = ProRata.down(holdings.idle.amount1, redeemed, totalSupply);
     }
 
     function feeInTokensDown(Token1 fee, TokenAmounts memory redeemed, SqrtPriceX96 sqrtPriceHat)

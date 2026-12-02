@@ -80,7 +80,7 @@ contract VaultMathTest is Test {
     function redeemedHoldingsDown(VaultHoldings memory holdings, uint256 redeemed, uint256 totalSupply)
         external
         pure
-        returns (VaultHoldings memory)
+        returns (uint128, TokenAmounts memory)
     {
         return VaultMath.redeemedHoldingsDown(holdings, Shares.wrap(redeemed), Shares.wrap(totalSupply));
     }
@@ -88,11 +88,9 @@ contract VaultMathTest is Test {
     function oldRedeem(VaultHoldings memory holdings, uint256 redeemed, uint256 totalSupply)
         external
         pure
-        returns (VaultHoldings memory part)
+        returns (uint128 liquidity, TokenAmounts memory idle)
     {
-        part.tickLower = holdings.tickLower;
-        part.tickUpper = holdings.tickUpper;
-        (part.liquidity, part.idle.amount0, part.idle.amount1) =
+        (liquidity, idle.amount0, idle.amount1) =
             _oldRedeem(holdings.liquidity, holdings.idle.amount0, holdings.idle.amount1, redeemed, totalSupply);
     }
 
@@ -382,14 +380,12 @@ contract VaultMathTest is Test {
         totalSupply = bound(totalSupply, 1, type(uint256).max);
         redeemed = bound(redeemed, 0, totalSupply);
         VaultHoldings memory holdings = VaultHoldings(-120, 360, liquidity, TokenAmounts(idle0, idle1));
-        VaultHoldings memory part =
+        (uint128 liquidityPart, TokenAmounts memory idlePart) =
             VaultMath.redeemedHoldingsDown(holdings, Shares.wrap(redeemed), Shares.wrap(totalSupply));
-        assertEq(part.tickLower, holdings.tickLower, "range copied");
-        assertEq(part.tickUpper, holdings.tickUpper, "range copied");
-        assertLe(part.liquidity, holdings.liquidity, "liquidity");
-        assertLe(part.idle.amount0, holdings.idle.amount0, "idle0");
-        assertLe(part.idle.amount1, holdings.idle.amount1, "idle1");
-        assertEq(part.liquidity, FullMath.mulDiv(liquidity, redeemed, totalSupply), "liquidity pro rata, down");
+        assertLe(liquidityPart, holdings.liquidity, "liquidity");
+        assertLe(idlePart.amount0, holdings.idle.amount0, "idle0");
+        assertLe(idlePart.amount1, holdings.idle.amount1, "idle1");
+        assertEq(liquidityPart, FullMath.mulDiv(liquidity, redeemed, totalSupply), "liquidity pro rata, down");
     }
 
     function testFuzz_redeemedHoldingsDown_allSharesTakeEverything(
@@ -400,11 +396,11 @@ contract VaultMathTest is Test {
     ) public pure {
         totalSupply = bound(totalSupply, 1, type(uint256).max);
         VaultHoldings memory holdings = VaultHoldings(-120, 360, liquidity, TokenAmounts(idle0, idle1));
-        VaultHoldings memory part =
+        (uint128 liquidityPart, TokenAmounts memory idlePart) =
             VaultMath.redeemedHoldingsDown(holdings, Shares.wrap(totalSupply), Shares.wrap(totalSupply));
-        assertEq(part.liquidity, liquidity);
-        assertEq(part.idle.amount0, idle0);
-        assertEq(part.idle.amount1, idle1);
+        assertEq(liquidityPart, liquidity);
+        assertEq(idlePart.amount0, idle0);
+        assertEq(idlePart.amount1, idle1);
     }
 
     function testFuzz_feeInTokensDown_matchesOld(
