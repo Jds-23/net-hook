@@ -147,6 +147,15 @@ pnpm ui
 
 The UI generates a demo key and keeps it in `localStorage`. Use it on testnet only.
 
+Step-by-step demo (forge script + shell). It deploys your own token pair (`NAME` / `xNAME`), a 0.30% pool, and a vault run by a curator. You deposit, the curator trades and rebalances, then you withdraw and see your fees and the curator's 20% cut. Each step prints its messages and tx hashes. It runs on the demo NetHook `0xfAbB22D16e426bD5eD882f9eFA9F00EF15a29f80` (W 30 s, min hold 60 s).
+
+```sh
+script/demo.sh ALICE                                                       # local anvil fork, no keys, seconds
+PRIVATE_KEY=<LP key> CURATOR_PRIVATE_KEY=<curator key> script/demo.sh --broadcast ALICE   # live, about 3 min
+```
+
+`YES=1` skips the pauses. `forge test --match-path test/DemoScript.t.sol -vv` runs the same flow in-process.
+
 ## What we built and what we reused
 
 Built during the hackathon (every commit in this repo, from 2026-11-18): the three contracts, `LvrMath`, `NetMath`, the tests and reference model, the deploy scripts, the TypeScript SDK, the `net` CLI and the UI.
