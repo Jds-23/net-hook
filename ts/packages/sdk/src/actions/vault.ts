@@ -131,7 +131,7 @@ export async function previewExitFee(client: Client, p: LpParams & { shares: big
   return {
     fee: quote.fee,
     /** E′ = net_c − max(net_f, 0) − hurdleCarry, whole account (what the fee is the min of with H). */
-    excess: quote.excessOverBenchmark,
+    excess: quote.excessOverHurdle,
     /** H: P&L vs HODL at the quote's price, whole account. */
     pnlVsHodl: quote.pnlVsHodl,
   }

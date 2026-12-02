@@ -157,11 +157,7 @@ export const netAccountantAbi = [
         type: 'tuple',
         components: [
           { name: 'fee', internalType: 'Token1', type: 'uint256' },
-          {
-            name: 'excessOverBenchmark',
-            internalType: 'int256',
-            type: 'int256',
-          },
+          { name: 'excessOverHurdle', internalType: 'int256', type: 'int256' },
           { name: 'pnlVsHodl', internalType: 'int256', type: 'int256' },
         ],
       },
@@ -192,11 +188,7 @@ export const netAccountantAbi = [
         type: 'tuple',
         components: [
           { name: 'fee', internalType: 'Token1', type: 'uint256' },
-          {
-            name: 'excessOverBenchmark',
-            internalType: 'int256',
-            type: 'int256',
-          },
+          { name: 'excessOverHurdle', internalType: 'int256', type: 'int256' },
           { name: 'pnlVsHodl', internalType: 'int256', type: 'int256' },
         ],
       },
@@ -270,11 +262,7 @@ export const netAccountantAbi = [
         type: 'tuple',
         components: [
           { name: 'fee', internalType: 'Token1', type: 'uint256' },
-          {
-            name: 'excessOverBenchmark',
-            internalType: 'int256',
-            type: 'int256',
-          },
+          { name: 'excessOverHurdle', internalType: 'int256', type: 'int256' },
           { name: 'pnlVsHodl', internalType: 'int256', type: 'int256' },
         ],
       },
@@ -290,8 +278,6 @@ export const netAccountantAbi = [
     ],
     stateMutability: 'view',
   },
-  { type: 'error', inputs: [], name: 'NotImplemented' },
-  { type: 'error', inputs: [], name: 'NotImplemented' },
   { type: 'error', inputs: [], name: 'NotVault' },
 ] as const
 
@@ -1156,10 +1142,18 @@ export const netVaultAbi = [
     inputs: [],
     name: 'idx',
     outputs: [
-      { name: 'fee', internalType: 'uint256', type: 'uint256' },
-      { name: 'lvr', internalType: 'uint256', type: 'uint256' },
-      { name: 'lsec', internalType: 'uint256', type: 'uint256' },
-      { name: 'cost', internalType: 'uint256', type: 'uint256' },
+      { name: 'feesPerShare', internalType: 'GrowthX128', type: 'uint256' },
+      { name: 'lvrPerShare', internalType: 'GrowthX128', type: 'uint256' },
+      {
+        name: 'liquiditySecondsPerShareX64',
+        internalType: 'uint256',
+        type: 'uint256',
+      },
+      {
+        name: 'rebalanceCostPerShare',
+        internalType: 'GrowthX128',
+        type: 'uint256',
+      },
     ],
     stateMutability: 'view',
   },
@@ -1406,7 +1400,7 @@ export const netVaultAbi = [
         indexed: false,
       },
       {
-        name: 'excess',
+        name: 'excessOverHurdle',
         internalType: 'int256',
         type: 'int256',
         indexed: false,
