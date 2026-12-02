@@ -110,36 +110,61 @@ contract NetAccountant {
         return p.lF;
     }
 
-    /// @dev Exit prices and vault values, from the vault's flow at the exit.
-    struct Prices {
-        uint160 s; // √P̂
-        uint256 v; // vault value at s, fees just collected included
-        uint160 sLive; // live √p for an emergency exit; 0 = guarded withdraw
-        uint256 vLive; // vault value at sLive
-    }
-
-    /// @notice Vault only, after its sync and before it redeems or burns: checkpoint the LP at its `sh`
-    ///         shares, book the exit fee for redeeming `shares` of them (spec §2.5), then scale the account
-    ///         to the remaining shares or close it. A guarded withdraw (`px.sLive` = 0) charges the fee at P̂;
-    ///         an emergency exit charges the larger of the fees at P̂ and at the live price. Returns the
-    ///         charged fee (token1 value) with its excess and H.
-    function onWithdraw(address lp, uint256 shares, uint256 sh, Prices calldata px)
+    /// @notice Vault only, after its sync and before it redeems or burns: checkpoint the LP at its
+    ///         `sharesBefore` shares, book the exit fee at P̂ (√P̂ = `sqrtPriceHat`, `valueAtHat` the whole
+    ///         vault there, fees just collected included) for redeeming `shares` of them (spec §2.5), then
+    ///         scale the account to the remaining shares or close it. Returns the fee (token1 value) with its
+    ///         excess and H.
+    function onWithdraw(address lp, uint256 shares, uint256 sharesBefore, uint160 sqrtPriceHat, uint256 valueAtHat)
         external
         onlyVault
-        returns (uint256 fee, int256 excess, int256 h)
+        returns (uint256 fee, int256 excess, int256 hodlPnl)
     {
-        Lp memory p = lps[lp];
-        _checkpoint(p, _idx(), _bench(), sh);
-        Ctx memory c = _ctx();
-        (fee, excess, h) = _perfFee(p, c, shares, sh, px.v, px.s);
-        if (px.sLive != 0) {
-            (uint256 fL, int256 eL, int256 hL) = _perfFee(p, c, shares, sh, px.vLive, px.sLive);
-            if (fL > fee) (fee, excess, h) = (fL, eL, hL);
+        (Lp memory p, Ctx memory c, Totals memory t) = _checkpointForExit(lp, sharesBefore);
+        (fee, excess, hodlPnl) = _exitFeeAt(shares, sharesBefore, sqrtPriceHat, valueAtHat, p, c, t);
+        _closeOrShrinkAccount(lp, p, shares, sharesBefore);
+    }
+
+    /// @notice As `onWithdraw`, for an exit that skipped the drift guard: charges the larger of the fees at P̂
+    ///         and at the live price (√p = `sqrtPriceLive`, `valueAtLive` the vault there), so bypassing the
+    ///         guard never lowers the fee. Returns the charged fee with its own excess and H.
+    function onEmergencyWithdraw(
+        address lp,
+        uint256 shares,
+        uint256 sharesBefore,
+        uint160 sqrtPriceHat,
+        uint256 valueAtHat,
+        uint160 sqrtPriceLive,
+        uint256 valueAtLive
+    ) external onlyVault returns (uint256 fee, int256 excess, int256 hodlPnl) {
+        (Lp memory p, Ctx memory c, Totals memory t) = _checkpointForExit(lp, sharesBefore);
+        (fee, excess, hodlPnl) = _exitFeeAt(shares, sharesBefore, sqrtPriceHat, valueAtHat, p, c, t);
+        {
+            (uint256 feeLive, int256 excessLive, int256 hodlPnlLive) =
+                _exitFeeAt(shares, sharesBefore, sqrtPriceLive, valueAtLive, p, c, t);
+            if (feeLive > fee) (fee, excess, hodlPnl) = (feeLive, excessLive, hodlPnlLive);
         }
-        if (shares == sh) {
+        _closeOrShrinkAccount(lp, p, shares, sharesBefore);
+    }
+
+    /// @dev Load the LP's account and checkpoint it at `sharesBefore`; its totals are price-independent
+    ///      (meter state and P̂ from the hook), so one read serves every fee price of the exit.
+    function _checkpointForExit(address lp, uint256 sharesBefore)
+        internal
+        view
+        returns (Lp memory p, Ctx memory c, Totals memory t)
+    {
+        p = lps[lp];
+        _checkpoint(p, _idx(), _bench(), sharesBefore);
+        c = _ctx();
+        t = _totals(p, c, sharesBefore);
+    }
+
+    function _closeOrShrinkAccount(address lp, Lp memory p, uint256 shares, uint256 sharesBefore) internal {
+        if (shares == sharesBefore) {
             delete lps[lp];
         } else {
-            _scale(p, sh - shares, sh);
+            _scale(p, sharesBefore - shares, sharesBefore);
             lps[lp] = p;
         }
     }
@@ -323,19 +348,27 @@ contract NetAccountant {
 
     // ================================================================== exit fee (spec §2.5)
 
-    /// @dev PERF · min(φ·E', φ·H) for redeeming `shares` of the LP's `sh` (already checkpointed), with
-    ///      `vaultValue` the whole vault at √P = `s` including fees just collected. Token1, rounded down.
-    function _perfFee(Lp memory p, Ctx memory c, uint256 shares, uint256 sh, uint256 vaultValue, uint160 s)
-        internal
-        view
-        returns (uint256 fee, int256 excess, int256 h)
-    {
-        Totals memory t = _totals(p, c, sh);
-        int256 netF = int256(t.feeF) - int256(t.lvrF);
-        excess = int256(t.feeC) - int256(t.lvrC) - int256(t.costC) - (netF > 0 ? netF : int256(0)); // hurdle
-        uint256 dep = NetMath.value0(p.x0Dep, s, true) + p.y0Dep;
-        h = int256(FullMath.mulDiv(vaultValue, sh, c.supply)) - int256(dep); // P&L vs HODL, per LP
-        fee = NetMath.perfFee(excess, h, p.hwmCarry, perfBps, uint128(shares), uint128(sh), dep / H_DUST_DIV);
+    /// @dev PERF · min(φ·E', φ·H) for redeeming `shares` of the LP's `sharesBefore` (already checkpointed,
+    ///      totals `t`), with `vaultValue` the whole vault at √P = `sqrtPrice` including fees just collected.
+    ///      Token1, rounded down.
+    function _exitFeeAt(
+        uint256 shares,
+        uint256 sharesBefore,
+        uint160 sqrtPrice,
+        uint256 vaultValue,
+        Lp memory p,
+        Ctx memory c,
+        Totals memory t
+    ) internal view returns (uint256 fee, int256 excess, int256 hodlPnl) {
+        {
+            int256 netF = int256(t.feeF) - int256(t.lvrF);
+            excess = int256(t.feeC) - int256(t.lvrC) - int256(t.costC) - (netF > 0 ? netF : int256(0)); // hurdle
+        }
+        uint256 dep = NetMath.value0(p.x0Dep, sqrtPrice, true) + p.y0Dep;
+        hodlPnl = int256(FullMath.mulDiv(vaultValue, sharesBefore, c.supply)) - int256(dep); // P&L vs HODL, per LP
+        fee = NetMath.perfFee(
+            excess, hodlPnl, p.hwmCarry, perfBps, uint128(shares), uint128(sharesBefore), dep / H_DUST_DIV
+        );
     }
 
     /// @notice (fee, excess, H) that redeeming `shares` of `lp` would book now (token1 at P̂), before the
@@ -347,7 +380,8 @@ contract NetAccountant {
         Ctx memory c = _ctx();
         (Idx memory x, uint256 fv) = _idxNow(c);
         _checkpoint(p, x, _bench(), sh);
-        return _perfFee(p, c, shares, sh, vault.totalValue() + fv, _sHat());
+        Totals memory t = _totals(p, c, sh);
+        return _exitFeeAt(shares, sh, _sHat(), vault.totalValue() + fv, p, c, t);
     }
 
     /// @dev Partial exit (#22, spec §2.5 "HWM carry across partial withdrawals"): keep fraction `keep`/`all`

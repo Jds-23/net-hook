@@ -106,7 +106,7 @@ contract NetVault is ERC20, IUnlockCallback {
         // A cap above 10% of the vault per rebalance would not stop a curator draining principal.
         if (_maxRebalCostBps > CAP_LIMIT) revert RebalCapTooHigh(_maxRebalCostBps);
         // Shares are priced at P̂ while liquidity moves at the live price; past 10% the guard would let a
-        // depositor take a material cut of the other LPs' value. `_checkDrift` also relies on cap < 300%.
+        // depositor take a material cut of the other LPs' value. `_requireNoDrift` also relies on cap < 300%.
         if (_maxDriftBps > CAP_LIMIT) revert DriftCapTooHigh();
         poolManager = _poolManager;
         hook = _hook;
@@ -147,7 +147,9 @@ contract NetVault is ERC20, IUnlockCallback {
     /// @notice Redeem `shares` for the caller's pro-rata part of the position and idle balances.
     ///         Reverts with `Drift` if the live price is more than MAX_DRIFT_BPS away from P̂.
     function withdraw(uint256 shares, address to) external returns (uint256 amount0, uint256 amount1) {
-        return _exitVia(WITHDRAW, shares, to);
+        (amount0, amount1) = abi.decode(
+            poolManager.unlock(abi.encode(WITHDRAW, abi.encode(msg.sender, shares, to))), (uint256, uint256)
+        );
     }
 
     /// @notice `withdraw` without the drift check, so LPs cannot be locked in by a stale P̂ or a stuck
@@ -155,12 +157,9 @@ contract NetVault is ERC20, IUnlockCallback {
     ///         priced at P̂ and at the live price (worse of the two for the LP), so it cannot be used
     ///         to dodge the fee.
     function emergencyWithdraw(uint256 shares, address to) external returns (uint256 amount0, uint256 amount1) {
-        return _exitVia(EMERGENCY, shares, to);
-    }
-
-    function _exitVia(uint8 action, uint256 shares, address to) internal returns (uint256, uint256) {
-        return
-            abi.decode(poolManager.unlock(abi.encode(action, abi.encode(msg.sender, shares, to))), (uint256, uint256));
+        (amount0, amount1) = abi.decode(
+            poolManager.unlock(abi.encode(EMERGENCY, abi.encode(msg.sender, shares, to))), (uint256, uint256)
+        );
     }
 
     /// @notice Curator: move the vault to [lo, hi), optionally swapping idle tokens through the pool on the
@@ -185,9 +184,17 @@ contract NetVault is ERC20, IUnlockCallback {
             (int24 lo, int24 hi, SwapParams memory sp) = abi.decode(args, (int24, int24, SwapParams));
             return abi.encode(_rebalance(lo, hi, sp));
         }
-        (address lp_, uint256 shares, address to) = abi.decode(args, (address, uint256, address));
-        (uint256 o0, uint256 o1) = _withdraw(lp_, shares, to, action == EMERGENCY);
-        return abi.encode(o0, o1);
+        if (action == WITHDRAW) {
+            (address lp, uint256 shares, address to) = abi.decode(args, (address, uint256, address));
+            (uint256 out0, uint256 out1) = _withdraw(lp, shares, to);
+            return abi.encode(out0, out1);
+        }
+        if (action == EMERGENCY) {
+            (address lp, uint256 shares, address to) = abi.decode(args, (address, uint256, address));
+            (uint256 out0, uint256 out1) = _emergencyWithdraw(lp, shares, to);
+            return abi.encode(out0, out1);
+        }
+        revert();
     }
 
     // ================================================================== pool plumbing
@@ -242,7 +249,7 @@ contract NetVault is ERC20, IUnlockCallback {
     ///          ⌈|s − h|·(s + h)/h⌉ · 10_000 ≤ MAX_DRIFT_BPS · h
     ///      The division rounds up, so the check rounds toward reverting. |s − h| > h means p/p̂ > 4, far past
     ///      any cap (≤ 10%); it reverts early, which also bounds the mulDiv.
-    function _checkDrift(uint160 h) internal view returns (uint160 s) {
+    function _requireNoDrift(uint160 h) internal view returns (uint160 s) {
         (s,,,) = poolManager.getSlot0(id);
         uint256 d = s > h ? s - h : h - s;
         if (d > h || FullMath.mulDivRoundingUp(d, uint256(s) + h, h) * 10_000 > uint256(MAX_DRIFT_BPS) * h) {
@@ -283,7 +290,7 @@ contract NetVault is ERC20, IUnlockCallback {
 
     function _deposit(address lp, uint256 a0Max, uint256 a1Max, uint256 minShares) internal returns (uint256 shares) {
         uint160 s = _sHat();
-        _checkDrift(s);
+        _requireNoDrift(s);
         uint256 vBefore = _vaultValue(s);
         (uint256 x0, uint256 y0) = _addLiquidity(lp, a0Max, a1Max);
         uint256 v = NetMath.value0(x0, s, false) + y0;
@@ -369,33 +376,57 @@ contract NetVault is ERC20, IUnlockCallback {
         if (paid > recv) cost = paid - recv;
     }
 
-    /// @dev `emergency` skips the drift check and charges the larger of the fees at P̂ and at the live price
-    ///      (excess and H emitted are the charged ones). The fee is token1 value, split at P̂ either way. The
-    ///      accountant books it before the redemption, at the supply, liquidity and indices of this sync.
-    function _withdraw(address lp, uint256 shares, address to, bool emergency)
-        internal
-        returns (uint256 out0, uint256 out1)
-    {
-        uint256 shBefore = balanceOf[lp];
-        if (shares == 0 || shares > shBefore) revert InsufficientShares();
-        uint160 s = _sHat();
-        NetAccountant.Prices memory px = NetAccountant.Prices(s, _vaultValue(s), 0, 0);
-        if (emergency) {
-            (px.sLive,,,) = poolManager.getSlot0(id);
-            px.vLive = _vaultValue(px.sLive);
-        } else {
-            _checkDrift(s);
-        }
-        (uint256 fee_, int256 excess, int256 h) = accountant.onWithdraw(lp, shares, shBefore, px);
+    function _withdraw(address lp, uint256 shares, address to) internal returns (uint256, uint256) {
+        uint256 sharesBefore = _requireShares(lp, shares);
+        uint160 sqrtPriceHat = _sHat();
+        uint256 valueAtHat = _vaultValue(sqrtPriceHat);
+        _requireNoDrift(sqrtPriceHat);
+        (uint256 exitFee, int256 excess, int256 hodlPnl) =
+            accountant.onWithdraw(lp, shares, sharesBefore, sqrtPriceHat, valueAtHat);
+        return _settleExit(lp, shares, to, sqrtPriceHat, exitFee, excess, hodlPnl);
+    }
 
+    function _emergencyWithdraw(address lp, uint256 shares, address to) internal returns (uint256, uint256) {
+        uint256 sharesBefore = _requireShares(lp, shares);
+        uint160 sqrtPriceHat = _sHat();
+        uint256 exitFee;
+        int256 excess;
+        int256 hodlPnl;
+        {
+            uint256 valueAtHat = _vaultValue(sqrtPriceHat);
+            (uint160 sqrtPriceLive,,,) = poolManager.getSlot0(id);
+            (exitFee, excess, hodlPnl) = accountant.onEmergencyWithdraw(
+                lp, shares, sharesBefore, sqrtPriceHat, valueAtHat, sqrtPriceLive, _vaultValue(sqrtPriceLive)
+            );
+        }
+        return _settleExit(lp, shares, to, sqrtPriceHat, exitFee, excess, hodlPnl);
+    }
+
+    function _requireShares(address lp, uint256 shares) internal view returns (uint256 sharesBefore) {
+        sharesBefore = balanceOf[lp];
+        if (shares == 0 || shares > sharesBefore) revert InsufficientShares();
+    }
+
+    /// @dev Redeem, burn, pay the exit fee to the curator and the rest to `to`. The fee is token1 value,
+    ///      split into tokens at P̂. The accountant has already booked it, at the supply, liquidity and
+    ///      indices of this sync.
+    function _settleExit(
+        address lp,
+        uint256 shares,
+        address to,
+        uint160 sqrtPriceHat,
+        uint256 exitFee,
+        int256 excess,
+        int256 hodlPnl
+    ) internal returns (uint256 out0, uint256 out1) {
         (out0, out1) = _redeem(shares);
         _burn(lp, shares);
-        (uint256 f0, uint256 f1) = NetMath.splitFee(fee_, out0, out1, s);
-        _send(f0, f1, curator);
-        out0 -= f0;
-        out1 -= f1;
+        (uint256 fee0, uint256 fee1) = NetMath.splitFee(exitFee, out0, out1, sqrtPriceHat);
+        _send(fee0, fee1, curator);
+        out0 -= fee0;
+        out1 -= fee1;
         _send(out0, out1, to);
-        emit ExitFee(lp, f0, f1, excess, h);
+        emit ExitFee(lp, fee0, fee1, excess, hodlPnl);
         emit Withdrawn(lp, shares, out0, out1);
     }
 

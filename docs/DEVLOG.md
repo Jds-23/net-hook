@@ -10,7 +10,7 @@ hook's views. Design: `docs/net-v2-spec.md`.
 |---|---|
 | `NetHook` | Public LVR meter: per-pool and per-tick state, benchmark index Φ_G, range registration. No per-LP state, no fee, no return delta. |
 | `NetVault` | Non-transferable shares, one v4 position (unlock callback), per-share curator indices (`_sync`), curator rebalance with its cost cap, drift guard, `emergencyWithdraw`, fee split and payout, all vault events. |
-| `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, HWM carry), the exit-fee rule including the emergency worse-of, and the LP views `getLp`, `pendingTotals`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit` and `onWithdraw` are vault-only (#32). |
+| `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, HWM carry), the exit-fee rule including the emergency worse-of, and the LP views `getLp`, `pendingTotals`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit`, `onWithdraw` and `onEmergencyWithdraw` are vault-only (#32, exit split). |
 
 ## Status
 | Phase | Scope (spec §) | State |
@@ -25,6 +25,7 @@ hook's views. Design: `docs/net-v2-spec.md`.
 | #17 | Meter-only hook: per-position accounts, exit fee, ERC6909 payout and the return-delta permission removed | done, tested |
 | #18 | Redeploy of the meter-only hook and the capped vault (#23, #24); SDK and CLI updated | addresses mined and dry-run on a fork; broadcast pending (see Deployments) |
 | #32 | Per-LP accounting split from `NetVault` into `NetAccountant` (EIP-170 headroom), pure move | done, tested; part of the pending #18 broadcast |
+| exit split | Guarded and emergency exits as separate paths (`_withdraw` / `_emergencyWithdraw`, `onWithdraw` / `onEmergencyWithdraw`) instead of a flag and a live-price-0 sentinel; no behaviour change (`docs/exit-flow.md`) | done, tested (branch `refactor/split-emergency-exit`); not deployed |
 | ts | TypeScript SDK and `net` CLI (viem, ox, incur), see `ts/README.md` | done (branches `feat/ts-1-scaffold` to `feat/ts-5-docs`) |
 
 ## Run
@@ -100,7 +101,8 @@ Superseded (other ABIs; kept in the SDK's `superseded` list for old events only)
   a guarded partial exit, an emergency exit at +2% drift, a full exit) gives the same shares, ℓ_f, cost,
   tokens out, curator fees and `ExitFee` values as the vault before the split, hard-coded to the wei. The
   accountant sits at `computeCreateAddress(vault, 1)` and is wired to the vault, hook, pool and PERF. Its
-  mutators revert `NotVault` for any other caller. The vault, invariant and reference-model tests read the
+  mutators (`onDeposit`, `onWithdraw`, `onEmergencyWithdraw`) revert `NotVault` for any other caller. The
+  exit split left every hard-coded value unchanged. The vault, invariant and reference-model tests read the
   LP views from `vault.accountant()` with unchanged tolerances.
 - `LvrMath.t.sol`: increment vs a Python big-int + 80-digit Decimal oracle (`script/ref/lvr_ref.py`) via ffi;
   never below exact, within 1e-9; extremes don't overflow; floorDiv/floorTick.
@@ -175,12 +177,16 @@ evaluations) 417,145 → 419,267 (+0.5%). Test gas report medians (fuzzed mix, s
 deposit 626,739 → 631,520, withdraw 431,655 → 440,782, emergencyWithdraw 479,534 → 484,635, rebalance
 676,160 → 687,094.
 
+Exit split (same fixed scenario, after #32 → after the split): top-up deposit 726,931 → 727,036, partial
+withdraw 580,524 → 580,822 (+0.05%), rebalance 667,499 → 667,559, emergencyWithdraw 419,267 → 409,440
+(−2.3%: the hurdle totals and their hook reads now run once for both fee prices, not once per price).
+
 Sizes (`forge build --sizes`, runtime / initcode; EIP-170 limit 24,576 B, EIP-3860 initcode limit 49,152 B):
-| Contract | Before #32 | After #32 |
-|---|---|---|
-| NetHook | 14,310 / 15,068 | 14,310 / 15,068 |
-| NetVault | 24,374 / 26,563 (202 B headroom) | 16,263 / 32,430 (8,313 B headroom; initcode embeds the accountant's) |
-| NetAccountant | n/a | 13,460 / 13,960 |
+| Contract | Before #32 | After #32 | After the exit split |
+|---|---|---|---|
+| NetHook | 14,310 / 15,068 | 14,310 / 15,068 | 14,310 / 15,068 |
+| NetVault | 24,374 / 26,563 (202 B headroom) | 16,263 / 32,430 (8,313 B headroom; initcode embeds the accountant's) | 16,533 / 33,141 (8,043 B headroom) |
+| NetAccountant | n/a | 13,460 / 13,960 | 13,880 / 14,387 (one more external entry point) |
 
 Earlier NetVault runtimes: 23,646 B before #24, 23,442 B before #23, 22,981 B before #22. NetHook was
 22,583 B before #17 removed the accounts.
