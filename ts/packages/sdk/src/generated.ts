@@ -257,7 +257,7 @@ export const netAccountantAbi = [
     name: 'previewExitFee',
     outputs: [
       {
-        name: 'q',
+        name: 'exitQuote',
         internalType: 'struct ExitQuote',
         type: 'tuple',
         components: [
@@ -1485,6 +1485,7 @@ export const netVaultAbi = [
     ],
     name: 'Withdrawn',
   },
+  { type: 'error', inputs: [], name: 'Drift' },
   {
     type: 'error',
     inputs: [{ name: 'maxDriftBps', internalType: 'uint16', type: 'uint16' }],
@@ -1494,7 +1495,6 @@ export const netVaultAbi = [
   { type: 'error', inputs: [], name: 'NativeUnsupported' },
   { type: 'error', inputs: [], name: 'NonTransferable' },
   { type: 'error', inputs: [], name: 'NotCurator' },
-  { type: 'error', inputs: [], name: 'NotImplemented' },
   { type: 'error', inputs: [], name: 'NotPoolManager' },
   { type: 'error', inputs: [], name: 'NotRegistered' },
   {
@@ -1508,6 +1508,14 @@ export const netVaultAbi = [
       { name: 'maxRebalanceCostBps', internalType: 'uint16', type: 'uint16' },
     ],
     name: 'RebalanceCostCapTooHigh',
+  },
+  {
+    type: 'error',
+    inputs: [
+      { name: 'cost', internalType: 'uint256', type: 'uint256' },
+      { name: 'vaultValueBefore', internalType: 'uint256', type: 'uint256' },
+    ],
+    name: 'RebalanceCostTooHigh',
   },
   { type: 'error', inputs: [], name: 'Slippage' },
   { type: 'error', inputs: [], name: 'ZeroLiquidity' },
