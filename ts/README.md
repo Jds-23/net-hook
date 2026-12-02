@@ -136,10 +136,10 @@ Copy `packages/ui/.env.example` to `packages/ui/.env` and set the following.
 
 ### Hosted demo / deploy
 
-Hosted at `https://net-hook-demo.<subdomain>.workers.dev`.
+Hosted at https://net-hook-demo.joydeepsingha68.workers.dev.
 
 The UI is served by a Cloudflare Worker that also proxies ZeroDev at `POST /api/zerodev/<chainId>?a=<account>`, so the project IDs never reach the browser. Without `VITE_ZERODEV_PROJECT_ID` the UI uses that proxy.
 
 - Local dev: put `VITE_ZERODEV_PROJECT_ID=<id>` in `packages/ui/.env.development.local` (gitignored). Never put it in `.env`: Vite loads `.env` for production builds too, and `vite build` fails if the variable is set.
-- Deploy: from `packages/ui`, create `.secrets.env` (gitignored) with `ZERODEV_PROJECT_IDS=id1,id2`, then run `cf deploy --secrets-file .secrets.env`.
+- Deploy: from `packages/ui`, create `.secrets.env` (gitignored) with `ZERODEV_PROJECT_IDS=id1,id2`, then run `pnpm exec cf deploy --secrets-file .secrets.env` (or `pnpm deploy`).
 - Each ZeroDev project needs Unichain Sepolia (1301) enabled and a gas sponsorship policy.
