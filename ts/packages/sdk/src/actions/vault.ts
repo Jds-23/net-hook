@@ -64,7 +64,6 @@ export async function getVault(client: Client, { vault }: VaultParams) {
     liquidity,
     totalSupply,
     totalValueAtHat,
-    /** Cap on a rebalance swap's cost at P̂, in bps of the vault value (`RebalanceCostTooHigh` above it). */
     maxRebalanceCostBps,
     /** Max |live price / P̂ − 1| in bps for `deposit` and `withdraw` (`Drift` above it). */
     maxDriftBps,

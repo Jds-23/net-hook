@@ -6,7 +6,6 @@ import type { NetCli } from '../index.ts'
 
 const tx = { hash: z.string(), status: z.string() }
 
-/** Rethrow a decoded vault revert (Drift, RebalanceCostTooHigh, ...) as a readable message. */
 async function explain<T>(send: () => Promise<T>): Promise<T> {
   try {
     return await send()
