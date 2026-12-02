@@ -7,7 +7,8 @@
       "!**/node_modules",
       "!**/routeTree.gen.ts",
       "!**/components/ui",
-      "!**/dist"
+      "!**/dist",
+      "!**/.cloudflare"
     ]
   },
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 110 },
