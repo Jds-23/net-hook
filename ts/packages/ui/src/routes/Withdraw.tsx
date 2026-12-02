@@ -79,8 +79,8 @@ function Withdraw() {
               <Row label="Exit fee" value={p && `${tokens(p.fee)} ${s1}`} raw={p && String(p.fee)} />
               <Row
                 label="Excess E′ (over benchmark and carry)"
-                value={p && `${tokens(p.excess)} ${s1}`}
-                raw={p && String(p.excess)}
+                value={p && `${tokens(p.excessOverHurdle)} ${s1}`}
+                raw={p && String(p.excessOverHurdle)}
               />
               <Row
                 label="HODL PnL"

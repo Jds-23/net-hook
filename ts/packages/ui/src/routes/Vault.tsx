@@ -30,14 +30,18 @@ function Vault() {
       <Screen.Section title="Holdings">
         <Details>
           <Row label="Liquidity" value={v && String(v.liquidity)} />
-          <Row label={`Idle ${s0}`} value={v && amt(v.idle0, s0)} raw={v && String(v.idle0)} />
-          <Row label={`Idle ${s1}`} value={v && amt(v.idle1, s1)} raw={v && String(v.idle1)} />
+          <Row label={`Idle ${s0}`} value={v && amt(v.idleToken0, s0)} raw={v && String(v.idleToken0)} />
+          <Row label={`Idle ${s1}`} value={v && amt(v.idleToken1, s1)} raw={v && String(v.idleToken1)} />
         </Details>
       </Screen.Section>
       <Screen.Section title="Supply">
         <Details>
           <Row label="Total shares" value={v && tokens(v.totalSupply)} raw={v && String(v.totalSupply)} />
-          <Row label="Total value" value={v && amt(v.totalValue, s1)} raw={v && String(v.totalValue)} />
+          <Row
+            label="Total value"
+            value={v && amt(v.totalValueAtHat, s1)}
+            raw={v && String(v.totalValueAtHat)}
+          />
         </Details>
       </Screen.Section>
       <Screen.Section title="Config">

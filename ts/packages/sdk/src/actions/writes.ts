@@ -91,7 +91,7 @@ export function withdraw(
 }
 
 /**
- * `withdraw` without the drift check, for when the live price is more than `MAX_DRIFT_BPS` from P̂.
+ * `withdraw` without the drift check, for when the live price is more than `maxDriftBps` from P̂.
  * The exit fee is the larger of the fees at P̂ and at the live price.
  */
 export function emergencyWithdraw(

@@ -98,8 +98,8 @@ function LP() {
               <Row label="Exit fee" value={d && amt(d.exit.fee, s1)} raw={d && String(d.exit.fee)} />
               <Row
                 label="Excess E′ (over benchmark and carry)"
-                value={d && amt(d.exit.excess, s1)}
-                raw={d && String(d.exit.excess)}
+                value={d && amt(d.exit.excessOverHurdle, s1)}
+                raw={d && String(d.exit.excessOverHurdle)}
               />
               <Row
                 label="HODL PnL"

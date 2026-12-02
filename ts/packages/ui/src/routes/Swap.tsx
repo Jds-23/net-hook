@@ -116,7 +116,7 @@ function Swap() {
       bal(deployment.token0),
       bal(deployment.token1),
     ])
-    return { ...s, meanTick, totalValue: vault.totalValue, balances: [b0, b1] }
+    return { ...s, meanTick, totalValue: vault.totalValueAtHat, balances: [b0, b1] }
   }
 
   const [sent, setSent] = useState<string[]>([])
