@@ -99,19 +99,24 @@ export async function getLp(client: Client, p: LpParams) {
   return { ...account, shares }
 }
 
-export async function getPendingTotals(client: Client, p: LpParams) {
+export async function getPendingPnlSinceEntry(client: Client, p: LpParams) {
   const address = await accountantOf(client, p)
-  return readContract(client, { address, abi: netAccountantAbi, functionName: 'pendingTotals', args: [p.lp] })
+  return readContract(client, {
+    address,
+    abi: netAccountantAbi,
+    functionName: 'pendingPnlSinceEntry',
+    args: [p.lp],
+  })
 }
 
 export async function getPendingNet(client: Client, p: LpParams) {
-  const [netC, netF] = await readContract(client, {
+  const [netVault, netBenchmark] = await readContract(client, {
     address: await accountantOf(client, p),
     abi: netAccountantAbi,
     functionName: 'pendingNet',
     args: [p.lp],
   })
-  return { netC, netF }
+  return { netVault, netBenchmark }
 }
 
 export async function previewExitFee(client: Client, p: LpParams & { shares: bigint }) {

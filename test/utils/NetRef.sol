@@ -50,18 +50,19 @@ library NetRef {
         uint256 phiFeeSnap; // Φ_G + Λ_G
         uint256 lvrGlobalSnap; // Λ_G
         // crystallised since entry (token1)
-        uint256 accFeeC;
-        uint256 accLvrC;
-        uint256 accLsecC; // Σ l·seconds inside (short-hold rule)
-        uint256 accFeeF;
-        uint256 accLvrF;
+        uint256 vaultFeesAcc;
+        uint256 vaultLvrAcc;
+        uint256 vaultLsecAcc; // Σ l·seconds inside (short-hold rule)
+        uint256 benchmarkFeesAcc;
+        uint256 benchmarkLvrAcc;
     }
 
-    struct Totals {
-        uint256 feeC;
-        uint256 lvrC; // realised + stub, or expected (short hold)
-        uint256 feeF;
-        uint256 lvrF;
+    /// @dev Spec net_c = vaultFees − vaultLvr; net_f = benchmarkFees − benchmarkLvr.
+    struct PnlSinceEntry {
+        uint256 vaultFees;
+        uint256 vaultLvr; // realised + stub, or expected (short hold)
+        uint256 benchmarkFees;
+        uint256 benchmarkLvr;
     }
 
     /// @dev Growth values now, read from v4 and the hook.
@@ -111,15 +112,15 @@ library NetRef {
     ///      snap_old = now, so that mean is exactly `now` (no blend rounding). The benchmark hurdle
     ///      max(net_f, 0) is nonlinear, so it is crystallised into the carry, unless the account is still
     ///      inside the minimum hold (the short-hold rule books the benchmark over the whole hold):
-    ///          hwmCarry += max(accFeeF − accLvrF, 0);  accFeeF = accLvrF = 0
+    ///          hwmCarry += max(benchmarkFeesAcc − benchmarkLvrAcc, 0);  benchmarkFeesAcc = benchmarkLvrAcc = 0
     ///      Then E' = excess − hwmCarry is additive across the merge.
     function _merge(Lp storage p, Ctx memory c) private {
         checkpoint(p, c);
         NetHook.Meter memory mt = c.hook.getMeter(c.id);
         if (mt.lastTs - uint256(p.entryTs) < c.hook.minHold(mt.window)) return;
-        if (p.accFeeF > p.accLvrF) p.hwmCarry += p.accFeeF - p.accLvrF;
-        p.accFeeF = 0;
-        p.accLvrF = 0;
+        if (p.benchmarkFeesAcc > p.benchmarkLvrAcc) p.hwmCarry += p.benchmarkFeesAcc - p.benchmarkLvrAcc;
+        p.benchmarkFeesAcc = 0;
+        p.benchmarkLvrAcc = 0;
     }
 
     /// @notice Partial exit of `keep` of `all`: crystallise, then keep that fraction (see `scale`).
@@ -134,22 +135,22 @@ library NetRef {
         Lp memory m = p;
         Obs memory o = observe(c, m.lo, m.hi);
         _accrue(m, o);
-        p.accFeeC = m.accFeeC;
-        p.accLvrC = m.accLvrC;
-        p.accLsecC = m.accLsecC;
-        p.accFeeF = m.accFeeF;
-        p.accLvrF = m.accLvrF;
+        p.vaultFeesAcc = m.vaultFeesAcc;
+        p.vaultLvrAcc = m.vaultLvrAcc;
+        p.vaultLsecAcc = m.vaultLsecAcc;
+        p.benchmarkFeesAcc = m.benchmarkFeesAcc;
+        p.benchmarkLvrAcc = m.benchmarkLvrAcc;
         _snap(p, o);
     }
 
     /// @notice Keep fraction keep/all of the (checkpointed) account, LP-favouring rounding. Partial exit.
     function scale(Lp storage p, uint256 keep, uint256 all) internal {
         p.l = uint128(FullMath.mulDiv(p.l, keep, all));
-        p.accFeeC = FullMath.mulDiv(p.accFeeC, keep, all);
-        p.accLvrC = FullMath.mulDivRoundingUp(p.accLvrC, keep, all);
-        p.accLsecC = FullMath.mulDivRoundingUp(p.accLsecC, keep, all);
-        p.accFeeF = FullMath.mulDivRoundingUp(p.accFeeF, keep, all);
-        p.accLvrF = FullMath.mulDivRoundingUp(p.accLvrF, keep, all);
+        p.vaultFeesAcc = FullMath.mulDiv(p.vaultFeesAcc, keep, all);
+        p.vaultLvrAcc = FullMath.mulDivRoundingUp(p.vaultLvrAcc, keep, all);
+        p.vaultLsecAcc = FullMath.mulDivRoundingUp(p.vaultLsecAcc, keep, all);
+        p.benchmarkFeesAcc = FullMath.mulDivRoundingUp(p.benchmarkFeesAcc, keep, all);
+        p.benchmarkLvrAcc = FullMath.mulDivRoundingUp(p.benchmarkLvrAcc, keep, all);
         p.hwmCarry = FullMath.mulDivRoundingUp(p.hwmCarry, keep, all);
         p.x0Dep = FullMath.mulDivRoundingUp(p.x0Dep, keep, all);
         p.y0Dep = FullMath.mulDivRoundingUp(p.y0Dep, keep, all);
@@ -158,15 +159,15 @@ library NetRef {
 
     // ---------------------------------------------------------------- views
 
-    /// @notice Totals since entry if the LP exited now, at the meter's last touch. The open segment is
+    /// @notice P&L since entry if the LP exited now, at the meter's last touch. The open segment is
     ///         valued at the current P̂ (what a checkpoint now would book).
-    function totals(Lp storage p, Ctx memory c) internal view returns (Totals memory t) {
+    function pnlSinceEntry(Lp storage p, Ctx memory c) internal view returns (PnlSinceEntry memory t) {
         Lp memory m = p;
         if (m.entryTs == 0) return t;
         Obs memory o = observe(c, m.lo, m.hi);
         _accrue(m, o);
-        t.feeC = m.accFeeC;
-        t.feeF = m.accFeeF;
+        t.vaultFees = m.vaultFeesAcc;
+        t.benchmarkFees = m.benchmarkFeesAcc;
 
         NetHook.Meter memory mt = c.hook.getMeter(c.id);
         (, uint96 rate) = c.hook.closeState(c.id);
@@ -179,28 +180,28 @@ library NetRef {
         if (hold < c.hook.minHold(W)) {
             // spec §2.6 short hold: expected LVR over the L·seconds inside (closed windows since entry,
             // plus the open span W/2 + τ if in range), capped at L·hold; benchmark over the whole hold.
-            uint256 ls = m.accLsecC;
+            uint256 ls = m.vaultLsecAcc;
             if (inRange) ls += uint256(m.l) * (tau + W / 2);
             if (ls > uint256(m.l) * hold) ls = uint256(m.l) * hold;
-            t.lvrC = FullMath.mulDivRoundingUp(ls, NetMath.expectedPerL(rate, 1, o.s), FixedPoint128.Q128);
-            t.lvrF = FullMath.mulDivRoundingUp(m.lF, NetMath.expectedPerL(rate, hold, o.s), FixedPoint128.Q128);
+            t.vaultLvr = FullMath.mulDivRoundingUp(ls, NetMath.expectedPerL(rate, 1, o.s), FixedPoint128.Q128);
+            t.benchmarkLvr = FullMath.mulDivRoundingUp(m.lF, NetMath.expectedPerL(rate, hold, o.s), FixedPoint128.Q128);
         } else {
             uint256 stub = NetMath.stubPerL(mt.lastTick, mt.lastMeanQ8, tau, W, rate, o.s);
-            t.lvrC = m.accLvrC + (inRange ? FullMath.mulDivRoundingUp(m.l, stub, FixedPoint128.Q128) : 0);
-            t.lvrF = m.accLvrF + FullMath.mulDivRoundingUp(m.lF, stub, FixedPoint128.Q128);
+            t.vaultLvr = m.vaultLvrAcc + (inRange ? FullMath.mulDivRoundingUp(m.l, stub, FixedPoint128.Q128) : 0);
+            t.benchmarkLvr = m.benchmarkLvrAcc + FullMath.mulDivRoundingUp(m.lF, stub, FixedPoint128.Q128);
         }
     }
 
     /// @notice net_c = fees − LVR, net_f = benchmark fees − LVR (token1).
-    function net(Lp storage p, Ctx memory c) internal view returns (int256 netC, int256 netF) {
-        Totals memory t = totals(p, c);
-        netC = int256(t.feeC) - int256(t.lvrC);
-        netF = int256(t.feeF) - int256(t.lvrF);
+    function net(Lp storage p, Ctx memory c) internal view returns (int256 netVault, int256 netBenchmark) {
+        PnlSinceEntry memory t = pnlSinceEntry(p, c);
+        netVault = int256(t.vaultFees) - int256(t.vaultLvr);
+        netBenchmark = int256(t.benchmarkFees) - int256(t.benchmarkLvr);
     }
 
     /// @notice H = value of the LP's position at P̂ + fees earned − principal at P̂ (P&L vs HODL).
     function hodlPnl(Lp storage p, Ctx memory c) internal view returns (int256 h) {
-        Totals memory t = totals(p, c);
+        PnlSinceEntry memory t = pnlSinceEntry(p, c);
         h = _h(p, t, _s(c));
     }
 
@@ -211,9 +212,9 @@ library NetRef {
         view
         returns (uint256 fee, int256 excess, int256 h)
     {
-        Totals memory t = totals(p, c);
-        int256 netF = int256(t.feeF) - int256(t.lvrF);
-        excess = int256(t.feeC) - int256(t.lvrC) - (netF > 0 ? netF : int256(0)); // hurdle
+        PnlSinceEntry memory t = pnlSinceEntry(p, c);
+        int256 netBenchmark = int256(t.benchmarkFees) - int256(t.benchmarkLvr);
+        excess = int256(t.vaultFees) - int256(t.vaultLvr) - (netBenchmark > 0 ? netBenchmark : int256(0)); // hurdle
         uint160 s = _s(c);
         h = _h(p, t, s);
         uint256 dep = NetMath.value0(p.x0Dep, s, true) + p.y0Dep;
@@ -226,9 +227,9 @@ library NetRef {
         (s,) = c.hook.closeState(c.id);
     }
 
-    function _h(Lp storage p, Totals memory t, uint160 s) private view returns (int256) {
+    function _h(Lp storage p, PnlSinceEntry memory t, uint160 s) private view returns (int256) {
         uint256 dep = NetMath.value0(p.x0Dep, s, true) + p.y0Dep;
-        return int256(NetMath.positionValue(p.l, p.lo, p.hi, s) + t.feeC) - int256(dep);
+        return int256(NetMath.positionValue(p.l, p.lo, p.hi, s) + t.vaultFees) - int256(dep);
     }
 
     /// @dev Add the open segment (snapshots → o) at liquidity m.l and ℓ_f to m's accumulators.
@@ -236,11 +237,11 @@ library NetRef {
         unchecked {
             uint256 f0 = FullMath.mulDiv(o.fee0In - m.fee0InSnap, m.l, FixedPoint128.Q128);
             uint256 f1 = FullMath.mulDiv(o.fee1In - m.fee1InSnap, m.l, FixedPoint128.Q128);
-            m.accFeeC += NetMath.value0(f0, o.s, false) + f1;
-            m.accLvrC += FullMath.mulDivRoundingUp(m.l, o.lvrIn - m.lvrInSnap, FixedPoint128.Q128);
-            m.accLsecC += uint256(m.l) * uint64(o.secIn - m.secInSnap);
-            m.accFeeF += FullMath.mulDivRoundingUp(m.lF, o.phiFee - m.phiFeeSnap, FixedPoint128.Q128);
-            m.accLvrF += FullMath.mulDivRoundingUp(m.lF, o.lvrGlobal - m.lvrGlobalSnap, FixedPoint128.Q128);
+            m.vaultFeesAcc += NetMath.value0(f0, o.s, false) + f1;
+            m.vaultLvrAcc += FullMath.mulDivRoundingUp(m.l, o.lvrIn - m.lvrInSnap, FixedPoint128.Q128);
+            m.vaultLsecAcc += uint256(m.l) * uint64(o.secIn - m.secInSnap);
+            m.benchmarkFeesAcc += FullMath.mulDivRoundingUp(m.lF, o.phiFee - m.phiFeeSnap, FixedPoint128.Q128);
+            m.benchmarkLvrAcc += FullMath.mulDivRoundingUp(m.lF, o.lvrGlobal - m.lvrGlobalSnap, FixedPoint128.Q128);
         }
     }
 

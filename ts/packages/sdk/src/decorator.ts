@@ -17,7 +17,9 @@ export function netActions() {
     getVault: ((p) => vault.getVault(client, p)) as Bind<typeof vault.getVault>,
     getAccountant: ((p) => vault.getAccountant(client, p)) as Bind<typeof vault.getAccountant>,
     getLp: ((p) => vault.getLp(client, p)) as Bind<typeof vault.getLp>,
-    getPendingTotals: ((p) => vault.getPendingTotals(client, p)) as Bind<typeof vault.getPendingTotals>,
+    getPendingPnlSinceEntry: ((p) => vault.getPendingPnlSinceEntry(client, p)) as Bind<
+      typeof vault.getPendingPnlSinceEntry
+    >,
     getPendingNet: ((p) => vault.getPendingNet(client, p)) as Bind<typeof vault.getPendingNet>,
     previewExitFee: ((p) => vault.previewExitFee(client, p)) as Bind<typeof vault.previewExitFee>,
     getHistory: ((p) => events.getHistory(client, p)) as Bind<typeof events.getHistory>,

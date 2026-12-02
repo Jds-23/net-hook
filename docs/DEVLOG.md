@@ -10,7 +10,7 @@ hook's views. Design: `docs/net-v2-spec.md`.
 |---|---|
 | `NetHook` | Public LVR meter: per-pool and per-tick state, benchmark index Φ_G, range registration. No per-LP state, no fee, no return delta. |
 | `NetVault` | Non-transferable shares, one v4 position (unlock callback), per-share curator indices (`_sync`), curator rebalance with its cost cap, drift guard, `emergencyWithdraw`, fee split and payout, all vault events. |
-| `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, HWM carry), the exit-fee rule including the emergency worse-of, and the LP views `getLp`, `pendingTotals`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit`, `onWithdraw` and `onEmergencyWithdraw` are vault-only (#32, exit split). |
+| `NetAccountant` | Per-LP accounts (benchmark ℓ_f, HODL basis, HWM carry), the exit-fee rule including the emergency worse-of, and the LP views `getLp`, `pendingPnlSinceEntry`, `pendingNet`, `previewExitFee`. Created by the vault constructor (CREATE from the vault, nonce 1); `onDeposit`, `onWithdraw` and `onEmergencyWithdraw` are vault-only (#32, exit split). |
 
 ## Status
 | Phase | Scope (spec §) | State |
@@ -230,7 +230,7 @@ Earlier NetVault runtimes: 23,646 B before #24, 23,442 B before #23, 22,981 B be
   ≤ 1,000: a larger per-rebalance cap would not protect principal). Paid is valued rounded up, received
   and V rounded down, so the check rounds against the curator.
 - Vault shares are non-transferable (a transfer would move H and HWM between accounts).
-- Vault accounts keep fees and LVR apart (`accFeeC`, `accLvrC`, `accFeeF`, `accLvrF`) and crystallise
+- Vault accounts keep fees and LVR apart (`vaultFeesAcc`, `vaultLvrAcc`, `benchmarkFeesAcc`, `benchmarkLvrAcc`) and crystallise
   them whenever the LP's shares change, since the short-hold rule replaces only the LVR part. The spec has a single `accruedF`.
 - Short-hold curator seconds = closed-window seconds inside since entry + the open span (τ + W/2) if in
   range, capped at the hold. The spec's closed-window seconds alone book 0 for a JIT inside one window.
@@ -238,7 +238,7 @@ Earlier NetVault runtimes: 23,646 B before #24, 23,442 B before #23, 22,981 B be
   (LP-favouring).
 - HWM carry (#22): the vault never resets an account, so a deficit (negative E') stays in the
   cumulative accruals instead of moving into `hwmCarry` as the spec's `hwmCarry = −E'` would. A top-up
-  after MIN_HOLD crystallises the benchmark hurdle, `hwmCarry += max(accFeeF − accLvrF, 0)`, and resets
+  after MIN_HOLD crystallises the benchmark hurdle, `hwmCarry += max(benchmarkFeesAcc − benchmarkLvrAcc, 0)`, and resets
   the benchmark accruals. This keeps E' additive across the merge, so the new lot's benchmark never nets
   against the old lot's hurdle. A partial exit scales the carry, `⌈carry·keep/all⌉`. A top-up inside
   MIN_HOLD stays one benchmark segment. `entryTs` stays at the first deposit (it is not blended).

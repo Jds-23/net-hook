@@ -153,7 +153,7 @@ Costs are EIP-2929/2200. The `slot0` read is warm in both cases, because PoolMan
 |---|---|---|
 | `NetHook` | the meter: per-pool and per-tick state, Φ_G, registration; views only for the others | 14,310 / 15,068 B |
 | `NetVault` | shares (non-transferable ERC20), the v4 position and unlock callback, the per-share indices (`_sync`), rebalance and its cost cap, the drift guard, `emergencyWithdraw`, the fee split and payout, all events (`Deposited`, `Withdrawn`, `Rebalanced`, `ExitFee`) | 16,533 / 33,141 B |
-| `NetAccountant` | per-LP accounts (`Lp`), checkpoint, top-up merge, totals, short-hold rule, exit fee (incl. the emergency worse-of), partial-exit scaling, and the LP views `getLp`, `pendingTotals`, `pendingNet`, `previewExitFee` | 13,880 / 14,387 B |
+| `NetAccountant` | per-LP accounts (`Lp`), checkpoint, top-up merge, totals, short-hold rule, exit fee (incl. the emergency worse-of), partial-exit scaling, and the LP views `getLp`, `pendingPnlSinceEntry`, `pendingNet`, `previewExitFee` | 13,880 / 14,387 B |
 
 The vault creates its accountant in its constructor (CREATE from the vault, nonce 1, so the address follows from the vault's), and only the vault can call the accountant's three mutators. `onDeposit(lp, x0, y0, √P̂, shOld) → ℓ_f` runs after the mint, where the vault used to book the account. `onWithdraw(lp, shares, sh, √P̂, V(P̂)) → (fee, excess, H)` runs after the sync and the drift check, before the redemption and the burn. It checkpoints, books the fee at P̂, and then scales or closes the account. `onEmergencyWithdraw(lp, shares, sh, √P̂, V(P̂), √p_live, V(p_live))` does the same for an exit that skipped the drift check, and charges the larger of the fees at P̂ and at p_live; both fees use one read of the totals (flow: `docs/exit-flow.md`). The accountant reads the rest from the vault's getters (`idx`, `liquidity`, ticks, `totalSupply`, `balanceOf`, the range snapshots, `totalValue`) and from the hook. At both call points these getters return what the vault's internal code read before the split. The split was a pure move: the rules, rounding, order and events are unchanged, and a fixed scenario gives the same outcomes to the wei as before (`test/NetAccountant.t.sol`). The split brought NetVault from 24,374 B (202 B under EIP-170) down to 16,263 B. It costs ≈ 0.5–1% gas on deposit and withdraw (one external call and the getter reads), and nothing on rebalance.
 
@@ -314,6 +314,8 @@ E'      = excess − hwmCarry
 fee     = (H > H_DUST && E' > 0) ? PERF · min(E', H) : 0
 hwmCarry = E' < 0 ? −E' : 0                                       // a resetting design; NetVault never resets, see below
 ```
+
+In `NetAccountant`, net_c and net_f are `pendingNet`'s `netVault` and `netBenchmark`, from `PnlSinceEntry` (`vaultFees`, `vaultLvr`, `rebalanceCost`, `benchmarkFees`, `benchmarkLvr`).
 
 NetVault never resets an account, so it never sets `hwmCarry = −E'` at an exit. The deficit stays in the cumulative accruals. `hwmCarry` holds only the benchmark hurdle crystallised at top-ups, and it is scaled at partial exits (see Top-up and Withdraw above).
 
