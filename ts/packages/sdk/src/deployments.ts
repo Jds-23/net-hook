@@ -8,6 +8,12 @@ export type Deployment = {
   vault: Address
   /** `NetAccountant` of the vault (CREATE from the vault, nonce 1): per-LP accounts and exit fee. */
   accountant: Address
+  /** `NetVaultFactory` that created the vault as a clone of `vaultImpl`. */
+  vaultFactory: Address
+  /** `NetVault` implementation the vault clones. */
+  vaultImpl: Address
+  /** `NetAccountant` implementation the accountant clones. */
+  accountantImpl: Address
   token0: Address
   token1: Address
   poolId: Hex
@@ -27,8 +33,11 @@ export const deployments = {
     chainId: unichainSepolia.id,
     poolManager: '0x00B036B58a818B1BC34d502D3fE730Db729e62AC',
     hook: '0xD1B868F1B6e08617712e0E9679b57D7b97B81f80',
-    vault: '0x9dea821952c621DA225D33400345f72110c4671e',
-    accountant: '0x476667BB292c74D44Ecc6A66E57A496fD9D91c80',
+    vault: '0x9FF5Fa4DD2eFd4caf55f857D4d02b77ade013934',
+    accountant: '0xeDB2EDE5008A7Aa5Bc3b97ed802e3a9f31DE9D7A',
+    vaultFactory: '0x383A1DB80B88b5C2E70E011B47536de0fEe2630F',
+    vaultImpl: '0xc603879721A78d3E2A9820bF605f440201792b61',
+    accountantImpl: '0xcfE26b20271eba7a5E82e54B15e6294a3977cD43',
     token0: '0x12546E8fAc640881f5E1bA783Dc0f46b69541D76',
     token1: '0xFaAfD49aDE444981A23052b428e14fFe3e986328',
     poolId: '0x3981b8bf2934f6608a43df63d68d3f2c0db696044f45c364011d89096ee9edf7',
@@ -37,15 +46,24 @@ export const deployments = {
     swapRouter: '0x7d7AC71d302c291C1b9c64f6156Ef87560911375',
     quoter: '0x56dcd40a3f2d466f48e7f48bdbe5cc9b92ae4472',
     stateView: '0xc199f1072a74d4e905aba1a84d9a45e2546b6222',
-    deployBlock: 69364106n,
+    deployBlock: 69379635n,
   },
 } as const satisfies Record<number, Deployment>
 
 /**
- * Earlier Unichain Sepolia deployments, kept for reading old events only. Their hooks carry other
- * permission bits and ABIs (per-position accounts, `ExitFeeCharged`); the SDK ABIs do not match them.
+ * Earlier Unichain Sepolia deployments, kept for reading old events only. The 2026-12-02 entry shares
+ * the current hook and pool (only its vault was replaced); the older hooks carry other permission bits
+ * and ABIs (per-position accounts, `ExitFeeCharged`) that the SDK ABIs do not match.
  */
 export const superseded = [
+  {
+    date: '2026-12-02',
+    hook: '0xD1B868F1B6e08617712e0E9679b57D7b97B81f80',
+    vault: '0x9dea821952c621DA225D33400345f72110c4671e',
+    poolId: '0x3981b8bf2934f6608a43df63d68d3f2c0db696044f45c364011d89096ee9edf7',
+    deployBlock: 69364106n,
+    reason: 'vault side moved to NetVaultFactory + clones; hook and pool unchanged',
+  },
   {
     date: '2026-11-28',
     hook: '0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80',

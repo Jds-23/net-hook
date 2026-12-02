@@ -36,6 +36,7 @@ forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org         
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org \
   --broadcast --browser --sender <wallet address> --slow                         # browser wallet
 script/deploy7702.sh [keystore account]   # current deployment: keystore EOA, 7702-batched, resumable
+HOOK=… TOKEN0=… TOKEN1=… LP_ROUTER=… SWAP_ROUTER=… script/deploy7702.sh   # vault side only, onto a live pool (all five or none)
 script/smoke7702.sh [keystore account]    # vault smoke: deposit, swap noise, rebalance, withdraw with a curator fee (~1 h 50 min)
 ```
 With `--browser` forge serves a signing page on localhost:9545 and asks the wallet to confirm each of the
@@ -95,6 +96,25 @@ Superseded (other ABIs; kept in the SDK's `superseded` list for old events only)
   `0x178c7ee7946ac68474d70342eeb592aa8b9d09c3e668c059c1356dbf04f64c02`.
 - 2026-11-21: hook `0xB1697325daA6cc13Ac615d1Dbfc4919fd8f71f81`, vault `0xBeBc79EdD968d3C12ba24CeAA204174dA24dF197`
   (old `ExitFee` event).
+
+Vault-side redeploy, 2026-12-02 (`NetVaultFactory` + Solady clones with immutable args, #50; pinned
+`script/deploy7702.sh`, #52). Hooks, tokens, routers and pools unchanged; only batch B was sent.
+- Prod (5bp, 600/3600/3600), hook `0xD1B868F1B6e08617712e0E9679b57D7b97B81f80`, pool
+  `0x3981b8bf2934f6608a43df63d68d3f2c0db696044f45c364011d89096ee9edf7`: batch B
+  `0x9125991640ad4ec687c5590cb6305355bd257a9a7b1db900595eb6433e4890c3` block 69379635. NetVault
+  `0x9FF5Fa4DD2eFd4caf55f857D4d02b77ade013934`, NetAccountant `0xeDB2EDE5008A7Aa5Bc3b97ed802e3a9f31DE9D7A`,
+  NetVaultFactory `0x383A1DB80B88b5C2E70E011B47536de0fEe2630F`, NetVault impl
+  `0xc603879721A78d3E2A9820bF605f440201792b61`, NetAccountant impl `0xcfE26b20271eba7a5E82e54B15e6294a3977cD43`.
+  Replaces vault `0x9dea821952c621DA225D33400345f72110c4671e` / accountant
+  `0x476667BB292c74D44Ecc6A66E57A496fD9D91c80` (deploy block 69364106, now in `superseded`).
+- Demo (30/30/60), hook `0xfAbB22D16e426bD5eD882f9eFA9F00EF15a29f80`, pool
+  `0x1c5b83e03e0a909ef3dc683c37f55c9c8a36d4423aa55a050948450b5dd55b3d`, tokens
+  `0x7303555587a25D57B565249943D13A2804Ae40FA` / `0xd44a725C2Ea88c42Cbcf7f83ACf20B8Ac61F3E18`, routers
+  `0xFe49fdA2164B9715a79c2313502c328630cE1f17` (LP) / `0xc222F72a2B318C668eCb00B194bF2D2d9FEb95B3` (swap): batch B
+  `0xb8b4d44fdfab4b1f064a8db22f700b02a035b14047c495e8728baefad0091c7f` block 69379707. NetVault
+  `0x2A2f09B4018770D9f70f8F8a9CEeE4595118aCE0`, NetAccountant `0x0AceA1EA701C8A5eC29EF6Da820E8CD8E97eDf29`,
+  NetVaultFactory `0x0A97FfFd978478af76CcE3Ecd512653101AC047b`, NetVault impl
+  `0xc0F9438Aac85Ea38EE2C888f563d5B20659c1c23`, NetAccountant impl `0xCbE52D02576f3695b3677F7A13E3d0Fa57633cD2`.
 
 ## Tests
 - `NetAccountant.t.sol` (#32): a fixed scenario (two LPs, a top-up after MIN_HOLD, a rebalance with a swap,

@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [
     foundry({
       project: '../../..',
-      include: ['NetHook.sol/**', 'NetVault.sol/**', 'NetAccountant.sol/NetAccountant.json'],
+      include: ['NetHook.sol/**', 'NetVault.sol/**', 'NetVaultFactory.sol/**', 'NetAccountant.sol/NetAccountant.json'],
     }),
   ],
 })

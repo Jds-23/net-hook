@@ -12,8 +12,6 @@ export const netAccountantAbi = [
         type: 'address',
       },
       { name: '_hook', internalType: 'contract NetHook', type: 'address' },
-      { name: '_id', internalType: 'PoolId', type: 'bytes32' },
-      { name: '_perfBps', internalType: 'uint16', type: 'uint16' },
     ],
     stateMutability: 'nonpayable',
   },
@@ -953,23 +951,10 @@ export const netVaultAbi = [
       },
       { name: '_hook', internalType: 'contract NetHook', type: 'address' },
       {
-        name: 'key_',
-        internalType: 'struct PoolKey',
-        type: 'tuple',
-        components: [
-          { name: 'currency0', internalType: 'Currency', type: 'address' },
-          { name: 'currency1', internalType: 'Currency', type: 'address' },
-          { name: 'fee', internalType: 'uint24', type: 'uint24' },
-          { name: 'tickSpacing', internalType: 'int24', type: 'int24' },
-          { name: 'hooks', internalType: 'contract IHooks', type: 'address' },
-        ],
+        name: '_accountantImpl',
+        internalType: 'contract NetAccountant',
+        type: 'address',
       },
-      { name: '_curator', internalType: 'address', type: 'address' },
-      { name: '_perfBps', internalType: 'uint16', type: 'uint16' },
-      { name: '_tickLower', internalType: 'int24', type: 'int24' },
-      { name: '_tickUpper', internalType: 'int24', type: 'int24' },
-      { name: '_maxRebalCostBps', internalType: 'uint16', type: 'uint16' },
-      { name: '_maxDriftBps', internalType: 'uint16', type: 'uint16' },
     ],
     stateMutability: 'nonpayable',
   },
@@ -998,6 +983,15 @@ export const netVaultAbi = [
     type: 'function',
     inputs: [],
     name: 'accountant',
+    outputs: [
+      { name: '', internalType: 'contract NetAccountant', type: 'address' },
+    ],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'accountantImpl',
     outputs: [
       { name: '', internalType: 'contract NetAccountant', type: 'address' },
     ],
@@ -1107,6 +1101,16 @@ export const netVaultAbi = [
       { name: 'cost', internalType: 'uint256', type: 'uint256' },
     ],
     stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: '_tickLower', internalType: 'int24', type: 'int24' },
+      { name: '_tickUpper', internalType: 'int24', type: 'int24' },
+    ],
+    name: 'initialize',
+    outputs: [],
+    stateMutability: 'nonpayable',
   },
   {
     type: 'function',
@@ -1431,6 +1435,8 @@ export const netVaultAbi = [
     ],
     name: 'Withdrawn',
   },
+  { type: 'error', inputs: [], name: 'AlreadyInitialized' },
+  { type: 'error', inputs: [], name: 'BadPoolId' },
   { type: 'error', inputs: [], name: 'Drift' },
   { type: 'error', inputs: [], name: 'DriftCapTooHigh' },
   { type: 'error', inputs: [], name: 'InsufficientShares' },
@@ -1460,4 +1466,118 @@ export const netVaultAbi = [
   { type: 'error', inputs: [], name: 'Slippage' },
   { type: 'error', inputs: [], name: 'ZeroLiquidity' },
   { type: 'error', inputs: [], name: 'ZeroShares' },
+] as const
+
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// NetVaultFactory
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+export const netVaultFactoryAbi = [
+  {
+    type: 'constructor',
+    inputs: [
+      {
+        name: '_vaultImpl',
+        internalType: 'contract NetVault',
+        type: 'address',
+      },
+    ],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [
+      {
+        name: 'key',
+        internalType: 'struct PoolKey',
+        type: 'tuple',
+        components: [
+          { name: 'currency0', internalType: 'Currency', type: 'address' },
+          { name: 'currency1', internalType: 'Currency', type: 'address' },
+          { name: 'fee', internalType: 'uint24', type: 'uint24' },
+          { name: 'tickSpacing', internalType: 'int24', type: 'int24' },
+          { name: 'hooks', internalType: 'contract IHooks', type: 'address' },
+        ],
+      },
+      { name: 'curator', internalType: 'address', type: 'address' },
+      { name: 'perfBps', internalType: 'uint16', type: 'uint16' },
+      { name: 'tickLower', internalType: 'int24', type: 'int24' },
+      { name: 'tickUpper', internalType: 'int24', type: 'int24' },
+      { name: 'maxRebalCostBps', internalType: 'uint16', type: 'uint16' },
+      { name: 'maxDriftBps', internalType: 'uint16', type: 'uint16' },
+      { name: 'salt', internalType: 'bytes32', type: 'bytes32' },
+    ],
+    name: 'createVault',
+    outputs: [
+      { name: 'vault', internalType: 'contract NetVault', type: 'address' },
+    ],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'hook',
+    outputs: [{ name: '', internalType: 'contract NetHook', type: 'address' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [
+      { name: 'sender', internalType: 'address', type: 'address' },
+      {
+        name: 'key',
+        internalType: 'struct PoolKey',
+        type: 'tuple',
+        components: [
+          { name: 'currency0', internalType: 'Currency', type: 'address' },
+          { name: 'currency1', internalType: 'Currency', type: 'address' },
+          { name: 'fee', internalType: 'uint24', type: 'uint24' },
+          { name: 'tickSpacing', internalType: 'int24', type: 'int24' },
+          { name: 'hooks', internalType: 'contract IHooks', type: 'address' },
+        ],
+      },
+      { name: 'curator', internalType: 'address', type: 'address' },
+      { name: 'perfBps', internalType: 'uint16', type: 'uint16' },
+      { name: 'maxRebalCostBps', internalType: 'uint16', type: 'uint16' },
+      { name: 'maxDriftBps', internalType: 'uint16', type: 'uint16' },
+      { name: 'salt', internalType: 'bytes32', type: 'bytes32' },
+    ],
+    name: 'predictVault',
+    outputs: [{ name: '', internalType: 'address', type: 'address' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'vaultImpl',
+    outputs: [{ name: '', internalType: 'contract NetVault', type: 'address' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
+      {
+        name: 'vault',
+        internalType: 'address',
+        type: 'address',
+        indexed: true,
+      },
+      {
+        name: 'accountant',
+        internalType: 'address',
+        type: 'address',
+        indexed: true,
+      },
+      { name: 'id', internalType: 'PoolId', type: 'bytes32', indexed: true },
+      {
+        name: 'curator',
+        internalType: 'address',
+        type: 'address',
+        indexed: false,
+      },
+    ],
+    name: 'VaultCreated',
+  },
+  { type: 'error', inputs: [], name: 'WrongHook' },
 ] as const
