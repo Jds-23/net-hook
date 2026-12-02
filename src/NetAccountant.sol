@@ -9,75 +9,46 @@ import {PoolId} from "v4-core/src/types/PoolId.sol";
 
 import {NetHook} from "./NetHook.sol";
 import {LvrMath} from "./libraries/LvrMath.sol";
-import {NetMath} from "./libraries/NetMath.sol";
 import {Idx, VaultIdx} from "./libraries/VaultIdx.sol";
-
-/// @dev The NetVault state the accountant reads (all public getters of NetVault).
-interface INetVaultState {
-    function idx() external view returns (uint256 fee, uint256 lvr, uint256 lsec, uint256 cost);
-    function liquidity() external view returns (uint128);
-    function tickLower() external view returns (int24);
-    function tickUpper() external view returns (int24);
-    function totalSupply() external view returns (uint256);
-    function balanceOf(address) external view returns (uint256);
-    function positionKey() external view returns (bytes32);
-    function lvrInsideSnapX128() external view returns (uint256);
-    function secondsInsideSnap() external view returns (uint64);
-    function totalValue() external view returns (uint256);
-}
+import {Token1, GrowthX128, SqrtPriceX96, Shares, ProRata} from "./types/Units.sol";
+import {INetAccountant, INetVaultState} from "./interfaces/INetAccountant.sol";
+import {AccountState, Accruals, BenchmarkIndices, LpAccount, VaultIndices} from "./accounting/LpAccount.sol";
+import {ExitFee, ExitQuote, MeterSnapshot, PnlSinceEntry, Redemption, Valuation} from "./accounting/ExitFee.sol";
 
 /// @title NetAccountant
-/// @notice Per-LP fee accounting of one NetVault (spec §2.5: "per LP account, never per position"): each
-///         LP's benchmark, HODL cap and high-water mark, the exit fee and the preview views. Split out of
-///         NetVault (#32) for EIP-170; the rules, rounding and order of operations are the vault's.
-/// @dev Deployed by the NetVault constructor (CREATE from the vault, nonce 1). Only the vault mutates
-///      accounts, at the same point of its flow where the vault booked them before the split (after its
-///      `_sync`, before shares or liquidity change on exit, after the mint on deposit). Vault state is read
-///      through the vault's getters at call time; what the vault would see differently mid-flow (shares
-///      before the mint, the vault value at P̂ and at the live price) is passed in.
-contract NetAccountant {
+/// @notice Per-LP accounts of one NetVault (spec §2.5: "per LP account, never per position"): storage, the
+///         vault hooks and the views. The rules live in `LpAccount` (account steps) and `ExitFee` (the fee);
+///         this contract only reads the vault and the hook and calls those steps in order. Split out of
+///         NetVault (#32) for EIP-170. Design: docs/accountant-design.md.
+/// @dev Deployed by the NetVault constructor (CREATE from the vault, nonce 1). Vault state is read through
+///      the vault's getters at call time; what the vault sees differently mid-flow (shares before the mint
+///      or burn, the vault value at P̂ and at the live price) is passed in.
+contract NetAccountant is INetAccountant {
     using StateLibrary for IPoolManager;
-
-    error NotVault();
-
-    uint256 internal constant Q64 = 1 << 64;
-    uint256 internal constant H_DUST_DIV = 1_000_000; // as the hook: H_DUST = deposited value / 1e6
+    using LpAccount for AccountState;
 
     INetVaultState public immutable vault;
     IPoolManager public immutable poolManager;
     NetHook public immutable hook;
-    PoolId public immutable id;
+    PoolId public immutable poolId;
     uint16 public immutable perfBps;
 
-    /// @dev Per-LP account (spec §2.2 Account), crystallised at every change of the LP's shares.
-    struct Lp {
-        uint32 entryTs; // first deposit; 0 = no account
-        uint128 lF; // benchmark full-range liquidity ℓ_f
-        uint256 snapFee; // idx at the last checkpoint
-        uint256 snapLvr;
-        uint256 snapLsec;
-        uint256 snapCost;
-        uint256 phiFeeSnapX128; // Φ_G + Λ_G at the last checkpoint
-        uint256 lvrGlobalSnapX128; // Λ_G at the last checkpoint
-        uint256 vaultFeesAcc;
-        uint256 vaultLvrAcc;
-        uint256 vaultLsecAcc; // L·seconds, not X64
-        uint256 rebalanceCostAcc;
-        uint256 benchmarkFeesAcc;
-        uint256 benchmarkLvrAcc;
-        uint256 hwmCarry; // benchmark hurdle crystallised at top-ups, subtracted from excess (`_merge`)
-        uint256 x0Dep;
-        uint256 y0Dep;
+    mapping(address lp => AccountState) internal accounts;
+
+    /// @dev The vault's range and supply, constant during one accountant call.
+    struct VaultRange {
+        uint128 liquidity; // L of the vault's position
+        int24 tickLower;
+        int24 tickUpper;
+        Shares totalSupply;
     }
 
-    mapping(address => Lp) internal lps;
-
-    constructor(IPoolManager _poolManager, NetHook _hook, PoolId _id, uint16 _perfBps) {
+    constructor(IPoolManager poolManager_, NetHook hook_, PoolId poolId_, uint16 perfBps_) {
         vault = INetVaultState(msg.sender);
-        poolManager = _poolManager;
-        hook = _hook;
-        id = _id;
-        perfBps = _perfBps;
+        poolManager = poolManager_;
+        hook = hook_;
+        poolId = poolId_;
+        perfBps = perfBps_;
     }
 
     modifier onlyVault() {
@@ -87,323 +58,265 @@ contract NetAccountant {
 
     // ================================================================== vault hooks
 
-    /// @notice Vault only, after it minted the deposit's shares: open the LP's account, or merge a top-up into
-    ///         it (`_merge`, at the old shares `shOld`); then add principal (x0, y0) and grow ℓ_f by
-    ///         V/(2√P̂) with √P̂ = `s`. No fee is charged at deposit. Returns the LP's new ℓ_f.
-    function onDeposit(address lp, uint256 x0, uint256 y0, uint160 s, uint256 shOld)
+    /// @inheritdoc INetAccountant
+    /// @dev 1. read the booked vault indices and the benchmark indices now;
+    ///      2. no account: `open`; else `mergeTopUp` at `sharesBefore`, crystallising the hurdle past MIN_HOLD;
+    ///      3. `addPrincipal` (ℓ_f += value at P̂ / (2√P̂)).
+    function onDeposit(address lp, uint256 amount0, uint256 amount1, SqrtPriceX96 sqrtPriceHat, Shares sharesBefore)
         external
         onlyVault
-        returns (uint128 lF)
+        returns (uint128 benchmarkLiquidity)
     {
-        Lp memory p = lps[lp];
-        if (p.entryTs == 0) {
-            p.entryTs = uint32(block.timestamp);
-            _checkpoint(p, _idx(), _bench(), 0); // snapshots only
+        AccountState storage account = accounts[lp];
+        VaultIndices memory vaultNow = _bookedVaultIndices();
+        BenchmarkIndices memory benchmarkNow = _benchmarkIndices();
+        if (!account.isOpen()) {
+            account.open(vaultNow, benchmarkNow);
         } else {
-            _merge(p, shOld);
+            bool pastMinHold = !_isShortHold(account.entryTimestamp);
+            account.mergeTopUp(vaultNow, benchmarkNow, sharesBefore, pastMinHold);
         }
-        p.x0Dep += x0;
-        p.y0Dep += y0;
-        uint128 dl = NetMath.fullRangeLiquidity(NetMath.value0(x0, s, true) + y0, s);
-        p.lF += dl;
-        lps[lp] = p;
-        return p.lF;
+        return account.addPrincipal(amount0, amount1, sqrtPriceHat);
     }
 
-    /// @notice Vault only, after its sync and before it redeems or burns: checkpoint the LP at its
-    ///         `sharesBefore` shares, book the exit fee at P̂ (√P̂ = `sqrtPriceHat`, `valueAtHat` the whole
-    ///         vault there, fees just collected included) for redeeming `shares` of them (spec §2.5), then
-    ///         scale the account to the remaining shares or close it. Returns the fee (token1 value) with its
-    ///         excess and H.
-    function onWithdraw(address lp, uint256 shares, uint256 sharesBefore, uint160 sqrtPriceHat, uint256 valueAtHat)
+    /// @inheritdoc INetAccountant
+    /// @dev 1. accruals at `sharesBefore` (view) → P&L since entry;  2. quote at P̂;
+    ///      3. close the account, or keep the remaining fraction (one write per slot).
+    function onWithdraw(address lp, Shares redeemed, Shares sharesBefore, Valuation calldata atHat)
         external
         onlyVault
-        returns (uint256 fee, int256 excess, int256 hodlPnl)
+        returns (ExitQuote memory charged)
     {
-        (Lp memory p, Ctx memory c, PnlSinceEntry memory t) = _checkpointForExit(lp, sharesBefore);
-        (fee, excess, hodlPnl) = _exitFeeAt(shares, sharesBefore, sqrtPriceHat, valueAtHat, p, c, t);
-        _closeOrShrinkAccount(lp, p, shares, sharesBefore);
+        AccountState storage account = accounts[lp];
+        ExitBooking memory booking = _exitBooking(account, redeemed, sharesBefore);
+        charged = _quote(account, booking, atHat);
+        _closeOrKeepRest(account, booking);
     }
 
-    /// @notice As `onWithdraw`, for an exit that skipped the drift guard: charges the larger of the fees at P̂
-    ///         and at the live price (√p = `sqrtPriceLive`, `valueAtLive` the vault there), so bypassing the
-    ///         guard never lowers the fee. Returns the charged fee with its own excess and H.
+    /// @inheritdoc INetAccountant
+    /// @dev As `onWithdraw`, step 2 quotes at P̂ and at the live price from the same P&L and keeps the
+    ///      higher fee (P̂ on a tie).
     function onEmergencyWithdraw(
         address lp,
-        uint256 shares,
-        uint256 sharesBefore,
-        uint160 sqrtPriceHat,
-        uint256 valueAtHat,
-        uint160 sqrtPriceLive,
-        uint256 valueAtLive
-    ) external onlyVault returns (uint256 fee, int256 excess, int256 hodlPnl) {
-        (Lp memory p, Ctx memory c, PnlSinceEntry memory t) = _checkpointForExit(lp, sharesBefore);
-        (fee, excess, hodlPnl) = _exitFeeAt(shares, sharesBefore, sqrtPriceHat, valueAtHat, p, c, t);
-        {
-            (uint256 feeLive, int256 excessLive, int256 hodlPnlLive) =
-                _exitFeeAt(shares, sharesBefore, sqrtPriceLive, valueAtLive, p, c, t);
-            if (feeLive > fee) (fee, excess, hodlPnl) = (feeLive, excessLive, hodlPnlLive);
-        }
-        _closeOrShrinkAccount(lp, p, shares, sharesBefore);
+        Shares redeemed,
+        Shares sharesBefore,
+        Valuation calldata atHat,
+        Valuation calldata atLive
+    ) external onlyVault returns (ExitQuote memory charged) {
+        AccountState storage account = accounts[lp];
+        ExitBooking memory booking = _exitBooking(account, redeemed, sharesBefore);
+        charged = ExitFee.higherFee(_quote(account, booking, atHat), _quote(account, booking, atLive));
+        _closeOrKeepRest(account, booking);
     }
 
-    /// @dev Load the LP's account and checkpoint it at `sharesBefore`; its totals are price-independent
-    ///      (meter state and P̂ from the hook), so one read serves every fee price of the exit.
-    function _checkpointForExit(address lp, uint256 sharesBefore)
+    /// @dev Everything an exit books, computed once before anything is written.
+    struct ExitBooking {
+        VaultIndices vaultNow;
+        BenchmarkIndices benchmarkNow;
+        Accruals accrued; // totals at sharesBefore, open segment included
+        PnlSinceEntry pnl;
+        Redemption redemption;
+    }
+
+    function _exitBooking(AccountState storage account, Shares redeemed, Shares sharesBefore)
         internal
         view
-        returns (Lp memory p, Ctx memory c, PnlSinceEntry memory t)
+        returns (ExitBooking memory booking)
     {
-        p = lps[lp];
-        _checkpoint(p, _idx(), _bench(), sharesBefore);
-        c = _ctx();
-        t = _pnlSinceEntry(p, c, sharesBefore);
+        VaultRange memory range = _vaultRange();
+        booking.vaultNow = _bookedVaultIndices();
+        booking.benchmarkNow = _benchmarkIndices();
+        booking.accrued = account.accruedSince(booking.vaultNow, booking.benchmarkNow, sharesBefore);
+        booking.pnl = ExitFee.pnlSinceEntry(
+            booking.accrued,
+            account.benchmark.liquidity,
+            _lpLiquidity(range, sharesBefore),
+            _meterSnapshot(account.entryTimestamp, range)
+        );
+        booking.redemption = Redemption(redeemed, sharesBefore, range.totalSupply);
     }
 
-    function _closeOrShrinkAccount(address lp, Lp memory p, uint256 shares, uint256 sharesBefore) internal {
-        if (shares == sharesBefore) {
-            delete lps[lp];
+    function _quote(AccountState storage account, ExitBooking memory booking, Valuation memory at)
+        internal
+        view
+        returns (ExitQuote memory)
+    {
+        return ExitFee.quote(booking.pnl, account.hurdleCarry, account.principal, at, booking.redemption, perfBps);
+    }
+
+    function _closeOrKeepRest(AccountState storage account, ExitBooking memory booking) internal {
+        Redemption memory r = booking.redemption;
+        if (r.redeemed == r.lpSharesBefore) {
+            account.close();
         } else {
-            _scale(p, sharesBefore - shares, sharesBefore);
-            lps[lp] = p;
+            account.keepFraction(
+                booking.accrued, booking.vaultNow, booking.benchmarkNow, r.lpSharesBefore - r.redeemed, r.lpSharesBefore
+            );
         }
     }
 
-    // ================================================================== vault state
+    // ================================================================== views
 
-    /// @dev Vault state that does not change during one accountant call.
-    struct Ctx {
-        uint256 supply;
-        uint128 l;
-        int24 lo;
-        int24 hi;
+    /// @inheritdoc INetAccountant
+    function getAccount(address lp) external view returns (AccountState memory) {
+        return accounts[lp];
     }
 
-    function _ctx() internal view returns (Ctx memory c) {
-        c.supply = vault.totalSupply();
-        c.l = vault.liquidity();
-        c.lo = vault.tickLower();
-        c.hi = vault.tickUpper();
+    /// @inheritdoc INetAccountant
+    function pendingPnlSinceEntry(address lp) public view returns (PnlSinceEntry memory pnl) {
+        AccountState storage account = accounts[lp];
+        if (!account.isOpen()) return pnl;
+        (pnl,) = _pendingExit(account, Shares.wrap(vault.balanceOf(lp)));
     }
 
-    function _idx() internal view returns (Idx memory x) {
-        (x.fee, x.lvr, x.lsec, x.cost) = vault.idx();
-    }
-
-    function _sHat() internal view returns (uint160 s) {
-        (s,) = hook.closeState(id);
-    }
-
-    /// @dev The vault's indices as a sync now would leave them (fees from v4's feeGrowthInside).
-    function _idxNow(Ctx memory c) internal view returns (Idx memory x, uint256 fv) {
-        x = _idx();
-        if (c.l == 0) return (x, 0);
-        (, uint256 f0Last, uint256 f1Last) = poolManager.getPositionInfo(id, vault.positionKey());
-        (uint256 f0, uint256 f1) = poolManager.getFeeGrowthInside(id, c.lo, c.hi);
-        unchecked {
-            fv = NetMath.value0(FullMath.mulDiv(f0 - f0Last, c.l, FixedPoint128.Q128), _sHat(), false)
-                + FullMath.mulDiv(f1 - f1Last, c.l, FixedPoint128.Q128);
-        }
-        (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id, c.lo, c.hi);
-        unchecked {
-            lvrIn -= vault.lvrInsideSnapX128();
-            secIn -= vault.secondsInsideSnap();
-        }
-        VaultIdx.accrue(x, fv, lvrIn, secIn, c.l, c.supply);
-    }
-
-    // ================================================================== LP accounts (spec §2.5)
-
-    /// @dev Benchmark index values now: Φ_G + Λ_G (fee part) and Λ_G.
-    struct Bench {
-        uint256 phiFee;
-        uint256 lvrGlobal;
-    }
-
-    function _bench() internal view returns (Bench memory b) {
-        (b.lvrGlobal,) = hook.growth(id);
-        unchecked {
-            b.phiFee = hook.phiGNow(id) + b.lvrGlobal;
-        }
-    }
-
-    /// @dev Crystallise the LP's accruals at `sh` shares and move its snapshots to (x, b).
-    function _checkpoint(Lp memory p, Idx memory x, Bench memory b, uint256 sh) internal pure {
-        unchecked {
-            p.vaultFeesAcc += FullMath.mulDiv(sh, x.fee - p.snapFee, FixedPoint128.Q128);
-            p.vaultLvrAcc += FullMath.mulDivRoundingUp(sh, x.lvr - p.snapLvr, FixedPoint128.Q128);
-            p.vaultLsecAcc += FullMath.mulDivRoundingUp(sh, x.lsec - p.snapLsec, Q64);
-            p.rebalanceCostAcc += FullMath.mulDivRoundingUp(sh, x.cost - p.snapCost, FixedPoint128.Q128);
-            p.benchmarkFeesAcc += FullMath.mulDivRoundingUp(p.lF, b.phiFee - p.phiFeeSnapX128, FixedPoint128.Q128);
-            p.benchmarkLvrAcc += FullMath.mulDivRoundingUp(p.lF, b.lvrGlobal - p.lvrGlobalSnapX128, FixedPoint128.Q128);
-        }
-        p.snapFee = x.fee;
-        p.snapLvr = x.lvr;
-        p.snapLsec = x.lsec;
-        p.snapCost = x.cost;
-        p.phiFeeSnapX128 = b.phiFee;
-        p.lvrGlobalSnapX128 = b.lvrGlobal;
-    }
-
-    /// @dev Exit-time meter state.
-    struct Exit {
-        uint256 W;
-        uint256 tau; // seconds since the current window started
-        uint256 hold; // seconds since entry
-        bool inRange; // vault holds liquidity and lo ≤ mean tick < hi
-        int24 lastTick;
-        int40 lastMeanQ8;
-        uint96 rate;
-        uint160 s;
-    }
-
-    function _exitState(Lp memory p, Ctx memory c) internal view returns (Exit memory e) {
-        NetHook.Meter memory m = hook.getMeter(id);
-        (e.s, e.rate) = hook.closeState(id);
-        e.W = m.window;
-        e.tau = m.lastTs - uint256(m.windowId) * e.W;
-        e.hold = m.lastTs - uint256(p.entryTs);
-        e.lastTick = m.lastTick;
-        e.lastMeanQ8 = m.lastMeanQ8;
-        int24 cur = LvrMath.floorTick(m.lastMeanQ8);
-        e.inRange = c.l > 0 && c.lo <= cur && cur < c.hi;
-    }
-
-    /// @dev Spec net_c = vaultFees − vaultLvr − rebalanceCost; net_f = benchmarkFees − benchmarkLvr.
-    struct PnlSinceEntry {
-        uint256 vaultFees;
-        uint256 vaultLvr; // realised + stub, or expected (short hold)
-        uint256 rebalanceCost;
-        uint256 benchmarkFees;
-        uint256 benchmarkLvr;
-    }
-
-    /// @notice P&L since entry (token1) as booked if the LP (already checkpointed) exited `sh` of its
-    ///         shares now, at the meter's last touch. Same rules as the phase-2 hook's per-position
-    ///         totals (spec §2.4–2.6), per LP:
-    ///         the LP's part of the range is lEff = L·sh/supply.
-    function _pnlSinceEntry(Lp memory p, Ctx memory c, uint256 sh) internal view returns (PnlSinceEntry memory t) {
-        Exit memory e = _exitState(p, c);
-        uint256 lEff = c.supply == 0 ? 0 : FullMath.mulDiv(c.l, sh, c.supply);
-        t.vaultFees = p.vaultFeesAcc;
-        t.rebalanceCost = p.rebalanceCostAcc;
-        t.benchmarkFees = p.benchmarkFeesAcc;
-        if (e.hold < hook.minHold(e.W)) {
-            uint256 ls = p.vaultLsecAcc;
-            if (e.inRange) ls += lEff * (e.tau + e.W / 2);
-            if (ls > lEff * e.hold) ls = lEff * e.hold;
-            t.vaultLvr = FullMath.mulDivRoundingUp(ls, NetMath.expectedPerL(e.rate, 1, e.s), FixedPoint128.Q128);
-            t.benchmarkLvr =
-                FullMath.mulDivRoundingUp(p.lF, NetMath.expectedPerL(e.rate, e.hold, e.s), FixedPoint128.Q128);
-        } else {
-            uint256 stub = NetMath.stubPerL(e.lastTick, e.lastMeanQ8, e.tau, e.W, e.rate, e.s);
-            t.vaultLvr = p.vaultLvrAcc + (e.inRange ? FullMath.mulDivRoundingUp(lEff, stub, FixedPoint128.Q128) : 0);
-            t.benchmarkLvr = p.benchmarkLvrAcc + FullMath.mulDivRoundingUp(p.lF, stub, FixedPoint128.Q128);
-        }
-    }
-
-    function getLp(address lp) external view returns (Lp memory) {
-        return lps[lp];
-    }
-
-    /// @notice Curator-side and benchmark totals for `lp` if it exited now (see `_pnlSinceEntry`).
-    function pendingPnlSinceEntry(address lp) public view returns (PnlSinceEntry memory t) {
-        Lp memory p = lps[lp];
-        if (p.entryTs == 0) return t;
-        uint256 sh = vault.balanceOf(lp);
-        Ctx memory c = _ctx();
-        (Idx memory x,) = _idxNow(c);
-        _checkpoint(p, x, _bench(), sh);
-        t = _pnlSinceEntry(p, c, sh);
-    }
-
-    /// @notice Spec net_c (vault side) and net_f (benchmark), token1.
+    /// @inheritdoc INetAccountant
     function pendingNet(address lp) external view returns (int256 netVault, int256 netBenchmark) {
-        PnlSinceEntry memory t = pendingPnlSinceEntry(lp);
-        netVault = int256(t.vaultFees) - int256(t.vaultLvr) - int256(t.rebalanceCost);
-        netBenchmark = int256(t.benchmarkFees) - int256(t.benchmarkLvr);
+        PnlSinceEntry memory pnl = pendingPnlSinceEntry(lp);
+        return (ExitFee.netVault(pnl), ExitFee.netBenchmark(pnl));
     }
 
-    /// @dev Top-up merge (#22, spec §2.5 "Top-up"), on the account at its old shares `shOld`, before the new
-    ///      lot's principal and ℓ_f are added. Keeps E' = excess − hwmCarry additive across the merge:
-    ///          E'(exit) = E'(merge) + excess of the merged account after the merge
-    ///      so a top-up neither forgives nor deepens an existing deficit (a loss must be earned back by the
-    ///      merged account before any fee) and the new lot's P&L never nets against the old lot's hurdle.
-    ///      - Curator side (fees, LVR, L·s, cost) is linear in shares: crystallising at the old shares and
-    ///        moving the snapshots to the current indices IS the share-weighted average of the entry
-    ///        snapshots, snap = Σ sᵢ·snapᵢ / Σ sᵢ, without the blend's rounding. Kept cumulative.
-    ///      - Benchmark side enters E' through the hurdle max(net_f, 0), which is not linear. Crystallise it:
-    ///            hwmCarry += max(benchmarkFeesAcc − benchmarkLvrAcc, 0);   benchmarkFeesAcc = benchmarkLvrAcc = 0
-    ///        Exact (no new rounding): benchmarkFeesAcc and benchmarkLvrAcc are both rounded up when booked.
-    ///      - Inside the minimum hold the short-hold rule books the benchmark's expected LVR over the whole
-    ///        hold, so the benchmark stays one segment there (plain cumulative add).
-    ///      - entryTs (first deposit), principal and ℓ_f add up as before; the carry is absolute: the new lot
-    ///        brings none and the old carry is not diluted by the new shares.
-    function _merge(Lp memory p, uint256 shOld) internal view {
-        _checkpoint(p, _idx(), _bench(), shOld);
-        NetHook.Meter memory m = hook.getMeter(id);
-        if (m.lastTs - uint256(p.entryTs) < hook.minHold(m.window)) return;
-        if (p.benchmarkFeesAcc > p.benchmarkLvrAcc) p.hwmCarry += p.benchmarkFeesAcc - p.benchmarkLvrAcc;
-        p.benchmarkFeesAcc = 0;
-        p.benchmarkLvrAcc = 0;
+    /// @inheritdoc INetAccountant
+    function previewExitFee(address lp, Shares redeemed) external view returns (ExitQuote memory q) {
+        AccountState storage account = accounts[lp];
+        Shares lpShares = Shares.wrap(vault.balanceOf(lp));
+        if (!account.isOpen() || redeemed.isZero() || redeemed > lpShares) return q;
+        (PnlSinceEntry memory pnl, Token1 uncollectedFees) = _pendingExit(account, lpShares);
+        Valuation memory atHat = Valuation(_sqrtPriceHat(), Token1.wrap(vault.totalValue()) + uncollectedFees);
+        Redemption memory redemption = Redemption(redeemed, lpShares, Shares.wrap(vault.totalSupply()));
+        return ExitFee.quote(pnl, account.hurdleCarry, account.principal, atHat, redemption, perfBps);
     }
 
-    // ================================================================== exit fee (spec §2.5)
-
-    /// @dev PERF · min(φ·E', φ·H) for redeeming `shares` of the LP's `sharesBefore` (already checkpointed,
-    ///      totals `t`), with `vaultValue` the whole vault at √P = `sqrtPrice` including fees just collected.
-    ///      Token1, rounded down.
-    function _exitFeeAt(
-        uint256 shares,
-        uint256 sharesBefore,
-        uint160 sqrtPrice,
-        uint256 vaultValue,
-        Lp memory p,
-        Ctx memory c,
-        PnlSinceEntry memory t
-    ) internal view returns (uint256 fee, int256 excess, int256 hodlPnl) {
-        {
-            int256 netBenchmark = int256(t.benchmarkFees) - int256(t.benchmarkLvr);
-            excess = int256(t.vaultFees) - int256(t.vaultLvr) - int256(t.rebalanceCost)
-                - (netBenchmark > 0 ? netBenchmark : int256(0)); // hurdle
-        }
-        uint256 dep = NetMath.value0(p.x0Dep, sqrtPrice, true) + p.y0Dep;
-        hodlPnl = int256(FullMath.mulDiv(vaultValue, sharesBefore, c.supply)) - int256(dep); // P&L vs HODL, per LP
-        fee = NetMath.perfFee(
-            excess, hodlPnl, p.hwmCarry, perfBps, uint128(shares), uint128(sharesBefore), dep / H_DUST_DIV
+    /// @dev P&L since entry at `lpShares` with the indices a vault sync now would book, and the value of
+    ///      the fees that sync would collect.
+    function _pendingExit(AccountState storage account, Shares lpShares)
+        internal
+        view
+        returns (PnlSinceEntry memory pnl, Token1 uncollectedFees)
+    {
+        VaultRange memory range = _vaultRange();
+        VaultIndices memory vaultNow;
+        (vaultNow, uncollectedFees) = _vaultIndicesIfSyncedNow(range);
+        Accruals memory accrued = account.accruedSince(vaultNow, _benchmarkIndices(), lpShares);
+        pnl = ExitFee.pnlSinceEntry(
+            accrued,
+            account.benchmark.liquidity,
+            _lpLiquidity(range, lpShares),
+            _meterSnapshot(account.entryTimestamp, range)
         );
     }
 
-    /// @notice (fee, excess, H) that redeeming `shares` of `lp` would book now (token1 at P̂), before the
-    ///         split over the withdrawn tokens. Uses the meter's last touch, as the exit does.
-    function previewExitFee(address lp, uint256 shares) external view returns (uint256 fee, int256 excess, int256 h) {
-        Lp memory p = lps[lp];
-        uint256 sh = vault.balanceOf(lp);
-        if (p.entryTs == 0 || shares == 0 || shares > sh) return (0, 0, 0);
-        Ctx memory c = _ctx();
-        (Idx memory x, uint256 fv) = _idxNow(c);
-        _checkpoint(p, x, _bench(), sh);
-        PnlSinceEntry memory t = _pnlSinceEntry(p, c, sh);
-        return _exitFeeAt(shares, sh, _sHat(), vault.totalValue() + fv, p, c, t);
+    // ================================================================== reads: vault
+
+    function _vaultRange() internal view returns (VaultRange memory range) {
+        range.liquidity = vault.liquidity();
+        range.tickLower = vault.tickLower();
+        range.tickUpper = vault.tickUpper();
+        range.totalSupply = Shares.wrap(vault.totalSupply());
     }
 
-    /// @dev Partial exit (#22, spec §2.5 "HWM carry across partial withdrawals"): keep fraction `keep`/`all`
-    ///      of every crystallised amount. The account is never reset, so the remaining shares keep their
-    ///      high-water-mark state: their part of the deficit (negative E') stays in the scaled accruals and
-    ///          hwmCarry' = ⌈hwmCarry · keep / all⌉
-    ///      and a later exit of the rest pays (within rounding) keep/all of what one exit of the whole
-    ///      account would. Rounding favours the LP: curator fees down; LVR, cost, benchmark, principal and
-    ///      the carry up.
-    function _scale(Lp memory p, uint256 keep, uint256 all) internal pure {
-        p.vaultFeesAcc = FullMath.mulDiv(p.vaultFeesAcc, keep, all);
-        p.vaultLvrAcc = FullMath.mulDivRoundingUp(p.vaultLvrAcc, keep, all);
-        p.vaultLsecAcc = FullMath.mulDivRoundingUp(p.vaultLsecAcc, keep, all);
-        p.rebalanceCostAcc = FullMath.mulDivRoundingUp(p.rebalanceCostAcc, keep, all);
-        p.benchmarkFeesAcc = FullMath.mulDivRoundingUp(p.benchmarkFeesAcc, keep, all);
-        p.benchmarkLvrAcc = FullMath.mulDivRoundingUp(p.benchmarkLvrAcc, keep, all);
-        p.hwmCarry = FullMath.mulDivRoundingUp(p.hwmCarry, keep, all);
-        p.x0Dep = FullMath.mulDivRoundingUp(p.x0Dep, keep, all);
-        p.y0Dep = FullMath.mulDivRoundingUp(p.y0Dep, keep, all);
-        p.lF = uint128(FullMath.mulDivRoundingUp(p.lF, keep, all));
+    /// @dev The LP's part of the vault's liquidity: ⌊L · lpShares / totalSupply⌋ (0 with no supply).
+    function _lpLiquidity(VaultRange memory range, Shares lpShares) internal pure returns (uint256) {
+        if (range.totalSupply.isZero()) return 0;
+        return ProRata.down(range.liquidity, lpShares, range.totalSupply);
+    }
+
+    /// @dev The vault's per-share indices as booked at its last sync.
+    function _bookedVaultIndices() internal view returns (VaultIndices memory) {
+        return _toVaultIndices(_bookedIdx());
+    }
+
+    /// @dev The vault's indices as a sync now would leave them, and the token1 value (at P̂) of the fees
+    ///      that sync would collect (v4 feeGrowthInside since the position's last poke).
+    function _vaultIndicesIfSyncedNow(VaultRange memory range)
+        internal
+        view
+        returns (VaultIndices memory, Token1 uncollectedFees)
+    {
+        Idx memory booked = _bookedIdx();
+        if (range.liquidity == 0) return (_toVaultIndices(booked), Token1.wrap(0));
+        uncollectedFees = _uncollectedFees(range);
+        _accrueSinceSync(booked, range, uncollectedFees);
+        return (_toVaultIndices(booked), uncollectedFees);
+    }
+
+    /// @dev Add to `booked` what `NetVault._sync` would book now: the fees collected and the range's LVR and
+    ///      seconds inside since the vault's range snapshots.
+    function _accrueSinceSync(Idx memory booked, VaultRange memory range, Token1 collectedFees) internal view {
+        (uint256 lvrInsideX128, uint64 secondsInside) = hook.lvrGrowthInside(poolId, range.tickLower, range.tickUpper);
+        // Intended wrap: both are wrapping inside-growth values; the difference is the growth since the sync.
+        unchecked {
+            lvrInsideX128 -= vault.lvrInsideSnapX128();
+            secondsInside -= vault.secondsInsideSnap();
+        }
+        VaultIdx.accrue(
+            booked, collectedFees.raw(), lvrInsideX128, secondsInside, range.liquidity, range.totalSupply.raw()
+        );
+    }
+
+    function _bookedIdx() internal view returns (Idx memory booked) {
+        (booked.fee, booked.lvr, booked.lsec, booked.cost) = vault.idx();
+    }
+
+    /// @dev ⌊L·ΔfeeGrowthInside0/2^128⌋ valued at P̂ (down) + ⌊L·ΔfeeGrowthInside1/2^128⌋, as `NetVault._sync`.
+    function _uncollectedFees(VaultRange memory range) internal view returns (Token1) {
+        (, uint256 feeGrowthInside0Last, uint256 feeGrowthInside1Last) =
+            poolManager.getPositionInfo(poolId, vault.positionKey());
+        (uint256 feeGrowthInside0, uint256 feeGrowthInside1) =
+            poolManager.getFeeGrowthInside(poolId, range.tickLower, range.tickUpper);
+        uint256 fees0;
+        uint256 fees1;
+        // Intended wrap: v4 fee growth wraps mod 2^256; the difference is the growth since the last poke.
+        unchecked {
+            fees0 = FullMath.mulDiv(feeGrowthInside0 - feeGrowthInside0Last, range.liquidity, FixedPoint128.Q128);
+            fees1 = FullMath.mulDiv(feeGrowthInside1 - feeGrowthInside1Last, range.liquidity, FixedPoint128.Q128);
+        }
+        return _sqrtPriceHat().valueToken0Down(fees0) + Token1.wrap(fees1);
+    }
+
+    function _toVaultIndices(Idx memory idx) internal pure returns (VaultIndices memory) {
+        return VaultIndices({
+            feesPerShare: GrowthX128.wrap(idx.fee),
+            lvrPerShare: GrowthX128.wrap(idx.lvr),
+            liquiditySecondsPerShareX64: idx.lsec,
+            rebalanceCostPerShare: GrowthX128.wrap(idx.cost)
+        });
+    }
+
+    // ================================================================== reads: hook
+
+    function _sqrtPriceHat() internal view returns (SqrtPriceX96) {
+        (uint160 lastMeanSqrtPriceX96,) = hook.closeState(poolId);
+        return SqrtPriceX96.wrap(lastMeanSqrtPriceX96);
+    }
+
+    /// @dev Benchmark indices now: Φ_G + Λ_G (fee part, `phiGNow` includes the not-yet-accrued part) and Λ_G.
+    function _benchmarkIndices() internal view returns (BenchmarkIndices memory) {
+        (uint256 lvrGlobalX128,) = hook.growth(poolId);
+        GrowthX128 lvrIndex = GrowthX128.wrap(lvrGlobalX128);
+        return BenchmarkIndices({feeIndex: GrowthX128.wrap(hook.phiGNow(poolId)) + lvrIndex, lvrIndex: lvrIndex});
+    }
+
+    function _isShortHold(uint32 entryTimestamp) internal view returns (bool) {
+        NetHook.Meter memory meter = hook.getMeter(poolId);
+        return meter.lastTs - uint256(entryTimestamp) < hook.minHold(meter.window);
+    }
+
+    function _meterSnapshot(uint32 entryTimestamp, VaultRange memory range)
+        internal
+        view
+        returns (MeterSnapshot memory snapshot)
+    {
+        NetHook.Meter memory meter = hook.getMeter(poolId);
+        (uint160 sqrtPriceHat, uint96 lvrRateX32) = hook.closeState(poolId);
+        int24 meanTick = LvrMath.floorTick(meter.lastMeanQ8);
+        snapshot.windowSeconds = meter.window;
+        snapshot.secondsIntoWindow = meter.lastTs - uint256(meter.windowId) * meter.window;
+        snapshot.holdSeconds = meter.lastTs - uint256(entryTimestamp);
+        snapshot.minHoldSeconds = hook.minHold(meter.window);
+        snapshot.vaultRangeActive = range.liquidity > 0 && range.tickLower <= meanTick && meanTick < range.tickUpper;
+        snapshot.lastTick = meter.lastTick;
+        snapshot.lastMeanTickQ8 = meter.lastMeanQ8;
+        snapshot.lvrRateX32 = lvrRateX32;
+        snapshot.sqrtPriceHat = SqrtPriceX96.wrap(sqrtPriceHat);
     }
 }

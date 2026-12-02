@@ -17,6 +17,9 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
+import {INetAccountant} from "../src/interfaces/INetAccountant.sol";
+import {SqrtPriceX96, Shares, Token1} from "../src/types/Units.sol";
+import {Valuation} from "../src/accounting/ExitFee.sol";
 
 contract NetAccountantTest is Test, Deployers {
     using PoolIdLibrary for PoolKey;
@@ -247,26 +250,27 @@ contract NetAccountantTest is Test, Deployers {
         assertEq(address(acc.vault()), address(vault));
         assertEq(address(acc.hook()), address(hook));
         assertEq(address(acc.poolManager()), address(manager));
-        assertEq(PoolId.unwrap(acc.id()), PoolId.unwrap(id));
+        assertEq(PoolId.unwrap(acc.poolId()), PoolId.unwrap(id));
         assertEq(acc.perfBps(), vault.perfBps());
     }
 
     function test_accountant_mutatorsOnlyVault() public {
         _dep(ALICE, 1e20, 1e20);
         NetAccountant acc = vault.accountant();
-        uint160 s = _sHat();
-        uint256 sh = vault.balanceOf(ALICE);
+        SqrtPriceX96 s = SqrtPriceX96.wrap(_sHat());
+        Shares sh = Shares.wrap(vault.balanceOf(ALICE));
+        Valuation memory at = Valuation(s, Token1.wrap(1));
         address[3] memory callers = [ALICE, CURATOR, address(this)];
         for (uint256 i; i < callers.length; i++) {
             vm.startPrank(callers[i]);
-            vm.expectRevert(NetAccountant.NotVault.selector);
-            acc.onDeposit(ALICE, 1e18, 1e18, s, 0);
-            vm.expectRevert(NetAccountant.NotVault.selector);
-            acc.onWithdraw(ALICE, 1, sh, s, 1);
-            vm.expectRevert(NetAccountant.NotVault.selector);
-            acc.onEmergencyWithdraw(ALICE, 1, sh, s, 1, s, 1);
+            vm.expectRevert(INetAccountant.NotVault.selector);
+            acc.onDeposit(ALICE, 1e18, 1e18, s, Shares.wrap(0));
+            vm.expectRevert(INetAccountant.NotVault.selector);
+            acc.onWithdraw(ALICE, Shares.wrap(1), sh, at);
+            vm.expectRevert(INetAccountant.NotVault.selector);
+            acc.onEmergencyWithdraw(ALICE, Shares.wrap(1), sh, at, at);
             vm.stopPrank();
         }
-        assertEq(acc.getLp(ALICE).lF, rec[1], "account untouched");
+        assertEq(acc.getAccount(ALICE).benchmark.liquidity, rec[1], "account untouched");
     }
 }

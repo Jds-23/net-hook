@@ -22,6 +22,8 @@ import {NetHook} from "./NetHook.sol";
 import {NetMath} from "./libraries/NetMath.sol";
 import {Idx, VaultIdx} from "./libraries/VaultIdx.sol";
 import {NetAccountant} from "./NetAccountant.sol";
+import {Token1, SqrtPriceX96, Shares} from "./types/Units.sol";
+import {ExitQuote, Valuation} from "./accounting/ExitFee.sol";
 
 /// @title NetVault (phase 3: per-LP accounts)
 /// @notice A curated vault holding one v4 range on a Net pool. LPs hold non-transferable shares. Each LP
@@ -304,7 +306,7 @@ contract NetVault is ERC20, IUnlockCallback {
     /// @dev Book the deposit in the LP's account (opened or merged by the accountant), at the shares before
     ///      this mint, and emit it with the LP's new ℓ_f.
     function _book(address lp, uint256 x0, uint256 y0, uint160 s, uint256 shares) internal {
-        uint128 lF = accountant.onDeposit(lp, x0, y0, s, balanceOf[lp] - shares);
+        uint128 lF = accountant.onDeposit(lp, x0, y0, SqrtPriceX96.wrap(s), Shares.wrap(balanceOf[lp] - shares));
         emit Deposited(lp, x0, y0, shares, lF);
     }
 
@@ -381,25 +383,32 @@ contract NetVault is ERC20, IUnlockCallback {
         uint160 sqrtPriceHat = _sHat();
         uint256 valueAtHat = _vaultValue(sqrtPriceHat);
         _requireNoDrift(sqrtPriceHat);
-        (uint256 exitFee, int256 excess, int256 hodlPnl) =
-            accountant.onWithdraw(lp, shares, sharesBefore, sqrtPriceHat, valueAtHat);
-        return _settleExit(lp, shares, to, sqrtPriceHat, exitFee, excess, hodlPnl);
+        ExitQuote memory charged = accountant.onWithdraw(
+            lp, Shares.wrap(shares), Shares.wrap(sharesBefore), _valuation(sqrtPriceHat, valueAtHat)
+        );
+        return _settleExit(lp, shares, to, sqrtPriceHat, charged);
     }
 
     function _emergencyWithdraw(address lp, uint256 shares, address to) internal returns (uint256, uint256) {
         uint256 sharesBefore = _requireShares(lp, shares);
         uint160 sqrtPriceHat = _sHat();
-        uint256 exitFee;
-        int256 excess;
-        int256 hodlPnl;
+        ExitQuote memory charged;
         {
             uint256 valueAtHat = _vaultValue(sqrtPriceHat);
             (uint160 sqrtPriceLive,,,) = poolManager.getSlot0(id);
-            (exitFee, excess, hodlPnl) = accountant.onEmergencyWithdraw(
-                lp, shares, sharesBefore, sqrtPriceHat, valueAtHat, sqrtPriceLive, _vaultValue(sqrtPriceLive)
+            charged = accountant.onEmergencyWithdraw(
+                lp,
+                Shares.wrap(shares),
+                Shares.wrap(sharesBefore),
+                _valuation(sqrtPriceHat, valueAtHat),
+                _valuation(sqrtPriceLive, _vaultValue(sqrtPriceLive))
             );
         }
-        return _settleExit(lp, shares, to, sqrtPriceHat, exitFee, excess, hodlPnl);
+        return _settleExit(lp, shares, to, sqrtPriceHat, charged);
+    }
+
+    function _valuation(uint160 sqrtPrice, uint256 vaultValue) internal pure returns (Valuation memory) {
+        return Valuation(SqrtPriceX96.wrap(sqrtPrice), Token1.wrap(vaultValue));
     }
 
     function _requireShares(address lp, uint256 shares) internal view returns (uint256 sharesBefore) {
@@ -410,23 +419,18 @@ contract NetVault is ERC20, IUnlockCallback {
     /// @dev Redeem, burn, pay the exit fee to the curator and the rest to `to`. The fee is token1 value,
     ///      split into tokens at P̂. The accountant has already booked it, at the supply, liquidity and
     ///      indices of this sync.
-    function _settleExit(
-        address lp,
-        uint256 shares,
-        address to,
-        uint160 sqrtPriceHat,
-        uint256 exitFee,
-        int256 excess,
-        int256 hodlPnl
-    ) internal returns (uint256 out0, uint256 out1) {
+    function _settleExit(address lp, uint256 shares, address to, uint160 sqrtPriceHat, ExitQuote memory charged)
+        internal
+        returns (uint256 out0, uint256 out1)
+    {
         (out0, out1) = _redeem(shares);
         _burn(lp, shares);
-        (uint256 fee0, uint256 fee1) = NetMath.splitFee(exitFee, out0, out1, sqrtPriceHat);
+        (uint256 fee0, uint256 fee1) = NetMath.splitFee(charged.fee.raw(), out0, out1, sqrtPriceHat);
         _send(fee0, fee1, curator);
         out0 -= fee0;
         out1 -= fee1;
         _send(out0, out1, to);
-        emit ExitFee(lp, fee0, fee1, excess, hodlPnl);
+        emit ExitFee(lp, fee0, fee1, charged.excessOverBenchmark, charged.pnlVsHodl);
         emit Withdrawn(lp, shares, out0, out1);
     }
 

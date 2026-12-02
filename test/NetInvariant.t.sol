@@ -22,6 +22,10 @@ import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
+import {Shares} from "../src/types/Units.sol";
+import {AccountState} from "../src/accounting/LpAccount.sol";
+import {ExitQuote, PnlSinceEntry} from "../src/accounting/ExitFee.sol";
+
 
 /// @notice Spec §4 item 10 (and 8): random swaps, adds, removes, vault deposits / withdrawals /
 ///         rebalances and time jumps. Σ vault fees taken ≤ PERF × Σ φ·max(0, H) at each exit; direct
@@ -59,6 +63,18 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     uint256 public carriesSet; // top-ups that crystallised a hurdle (coverage)
     uint256 public driftBypass; // a guarded deposit / withdraw passed outside MAX_DRIFT_BPS; must stay 0
     uint256 public emergencyExits; // exits through emergencyWithdraw (coverage)
+
+
+    // ---------------------------------------------------------------- phase-0 API shims (ported in phase 1)
+
+    function _account(address who) internal view returns (AccountState memory) {
+        return vault.accountant().getAccount(who);
+    }
+
+    function _previewExitFee(address who, uint256 shares) internal view returns (uint256, int256, int256) {
+        ExitQuote memory q = vault.accountant().previewExitFee(who, Shares.wrap(shares));
+        return (q.fee.raw(), q.excessOverBenchmark, q.pnlVsHodl);
+    }
 
     function setUp() public {
         deployFreshManagerAndRouters();
@@ -253,7 +269,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         try vault.deposit(a, a, 0) {
             if (drifted) driftBypass++;
             if (topUp) merged[lp] = true;
-            if (topUp && vault.accountant().getLp(lp).hwmCarry > 0) carriesSet++;
+            if (topUp && _account(lp).hurdleCarry.raw() > 0) carriesSet++;
         } catch {}
     }
 
@@ -267,10 +283,10 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         _newBlock(bound(dt, 0, 2000));
         _poke();
         uint256 shares = bound(frac, 1, sh);
-        (,, int256 h) = vault.accountant().previewExitFee(lp, shares);
+        (,, int256 h) = _previewExitFee(lp, shares);
         uint256 c0 = currency0.balanceOf(CURATOR);
         uint256 c1 = currency1.balanceOf(CURATOR);
-        uint256 carry = vault.accountant().getLp(lp).hwmCarry;
+        uint256 carry = _account(lp).hurdleCarry.raw();
         if (_withinDrift()) {
             vm.prank(lp);
             vault.withdraw(shares, lp);
@@ -286,7 +302,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
                 emergencyExits++;
             }
         }
-        if (vault.accountant().getLp(lp).hwmCarry > carry) carryGrewOnExit++;
+        if (_account(lp).hurdleCarry.raw() > carry) carryGrewOnExit++;
         if (shares == sh) merged[lp] = false;
         uint256 fee = _value(currency0.balanceOf(CURATOR) - c0, currency1.balanceOf(CURATOR) - c1);
         feeTaken += fee;
@@ -384,9 +400,9 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
     function invariant_carryOnlyFromMerges() public view {
         assertEq(carryGrewOnExit, 0, "an exit never raises the carry");
         for (uint256 i; i < 2; i++) {
-            NetAccountant.Lp memory p = vault.accountant().getLp(lps[i]);
-            if (!merged[lps[i]]) assertEq(p.hwmCarry, 0, "no carry without a top-up");
-            if (p.entryTs == 0) assertEq(p.hwmCarry, 0, "closed account holds no carry");
+            AccountState memory p = _account(lps[i]);
+            if (!merged[lps[i]]) assertEq(p.hurdleCarry.raw(), 0, "no carry without a top-up");
+            if (p.entryTimestamp == 0) assertEq(p.hurdleCarry.raw(), 0, "closed account holds no carry");
         }
     }
 
