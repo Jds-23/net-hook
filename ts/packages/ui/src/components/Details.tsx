@@ -6,7 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 /** Label / value rows, like Porto's Details. */
 export function Details({ children }: { children: ReactNode }) {
   return (
-    <div className="flex flex-col divide-y divide-th_separator rounded-th_medium border border-th_base-border bg-th_base-bg px-3 text-sm">
+    <div className="flex flex-col divide-y divide-th_separator border-2 border-th_base-border bg-th_base-bg px-3 text-sm">
       {children}
     </div>
   )

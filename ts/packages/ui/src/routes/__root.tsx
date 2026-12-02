@@ -2,27 +2,24 @@ import { createRootRoute, Link, Outlet, useRouterState } from '@tanstack/react-r
 import { Menu } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AccountFooter } from '@/components/Connect.tsx'
-import { ThemeSwitch } from '@/components/ThemeSwitch.tsx'
 import { Button } from '@/components/ui/button.tsx'
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet.tsx'
 import { sections } from '@/constants.ts'
-import { type ColorScheme, useColorScheme } from '@/lib/theme.ts'
 
 export const Route = createRootRoute({ component: Root })
 
 function Root() {
   const [open, setOpen] = useState(false)
-  const [scheme, setScheme] = useColorScheme()
-  const sidebar = <Sidebar scheme={scheme} setScheme={setScheme} />
+  const sidebar = <Sidebar />
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   // biome-ignore lint/correctness/useExhaustiveDependencies: close the sheet on navigation
   useEffect(() => setOpen(false), [pathname])
 
   return (
-    <div className="grid h-dvh select-none grid-rows-[auto_1fr] overflow-hidden bg-th_base-plane text-th_base md:grid-cols-[220px_1fr] md:grid-rows-1">
+    <div className="grid h-dvh select-none grid-rows-[auto_1fr] overflow-hidden bg-th_base-plane text-th_base md:grid-cols-[240px_1fr] md:grid-rows-1">
       <div className="hidden md:contents">{sidebar}</div>
-      <header className="flex items-center justify-between border-th_frame-border border-b bg-th_frame px-4 py-3 md:hidden">
-        <Link to="/" className="font-medium text-sm">
+      <header className="flex items-center justify-between border-th_frame-border border-b-2 bg-th_frame px-4 py-3 md:hidden">
+        <Link to="/" className="ir-plaque text-sm">
           net-hook
         </Link>
         <Button variant="ghost" size="icon-sm" aria-label="Open menu" onClick={() => setOpen(true)}>
@@ -47,26 +44,25 @@ function Root() {
   )
 }
 
-function Sidebar({ scheme, setScheme }: { scheme: ColorScheme; setScheme: (v: ColorScheme) => void }) {
+function Sidebar() {
   return (
-    <div className="flex h-full flex-col gap-12 overflow-y-auto border-th_frame-border border-r bg-th_frame px-8 py-6 text-sm">
-      <div className="flex items-center justify-between">
-        <Link to="/">
-          <h1>net-hook</h1>
-        </Link>
-        <ThemeSwitch value={scheme} onChange={setScheme} />
-      </div>
-      <nav className="flex flex-col gap-4">
+    <div className="flex h-full flex-col gap-10 overflow-y-auto border-th_frame-border border-r-2 bg-th_frame px-8 py-6 text-sm">
+      <Link to="/" className="self-start">
+        <h1 className="ir-plaque text-base">net-hook</h1>
+      </Link>
+      <nav className="flex flex-col gap-6">
         {sections.map(({ title, screens }) => (
           <section className="flex flex-col gap-2" key={title}>
-            <h1 className="text-th_base">{title}</h1>
+            <h2 className="border-th_separator border-b border-dashed pb-1 font-display font-bold text-th_base text-xs uppercase tracking-[0.08em]">
+              {title}
+            </h2>
             <ul>
               {screens.map((screen) => (
                 <li className="-mx-2" key={screen}>
                   <Link
                     to={`/${screen}`}
-                    activeProps={{ className: 'text-th_accent!' }}
-                    className="block rounded-[2px] px-2 py-1 text-th_base-secondary outline-none hover:text-th_base focus-visible:ring-2 focus-visible:ring-th_focus"
+                    activeProps={{ className: 'text-th_accent! underline decoration-2 underline-offset-4' }}
+                    className="block px-2 py-1 text-th_base-secondary outline-none hover:text-th_base focus-visible:ring-2 focus-visible:ring-th_focus"
                   >
                     {screen}
                   </Link>
@@ -76,7 +72,7 @@ function Sidebar({ scheme, setScheme }: { scheme: ColorScheme; setScheme: (v: Co
           </section>
         ))}
       </nav>
-      <div className="mt-auto">
+      <div className="mt-auto border-th_frame-border border-t-2 pt-4">
         <AccountFooter />
       </div>
     </div>

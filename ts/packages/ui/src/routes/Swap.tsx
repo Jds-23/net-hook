@@ -188,7 +188,7 @@ function Swap() {
             </div>
             <div
               className={cn(
-                'flex h-10 items-center rounded-md border border-input bg-th_base-alt px-3 font-mono text-sm tabular-nums',
+                'flex h-10 items-center border-2 border-input bg-th_base-alt px-3 font-mono text-sm tabular-nums',
                 !quoteFresh && 'text-th_base-secondary',
               )}
             >
