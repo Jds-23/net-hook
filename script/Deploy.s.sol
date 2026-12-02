@@ -23,7 +23,9 @@ import {NetVault} from "../src/NetVault.sol";
 /// @dev Dry run:  forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org
 ///      Deploy:   forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org --broadcast \
 ///                  --browser --sender <wallet address> --slow   (browser wallet; 17 transactions)
-///      Env: POOL_MANAGER (default Unichain Sepolia v4 PoolManager), MIN_REGISTER_L (default 1e15).
+///      Env: POOL_MANAGER (default Unichain Sepolia v4 PoolManager), MIN_REGISTER_L (default 1e15),
+///           WINDOW_LOW / WINDOW_HIGH / MIN_HOLD_FLOOR in seconds (default 600 / 3600 / 3600, prod),
+///           ADMIN for `setFeeWindow` (default the sender).
 contract Deploy is Script {
     address constant CREATE2_DEPLOYER = 0x4e59b44847b379578588920cA78FbF26c0B4956C;
     address constant UNICHAIN_SEPOLIA_POOL_MANAGER = 0x00B036B58a818B1BC34d502D3fE730Db729e62AC;
@@ -41,14 +43,20 @@ contract Deploy is Script {
     function run() external returns (Out memory o) {
         o.pm = IPoolManager(vm.envOr("POOL_MANAGER", UNICHAIN_SEPOLIA_POOL_MANAGER));
         uint128 minL = uint128(vm.envOr("MIN_REGISTER_L", uint256(1e15)));
+        bytes memory args = abi.encode(
+            o.pm,
+            minL,
+            uint32(vm.envOr("WINDOW_LOW", uint256(600))),
+            uint32(vm.envOr("WINDOW_HIGH", uint256(3600))),
+            uint32(vm.envOr("MIN_HOLD_FLOOR", uint256(3600))),
+            vm.envOr("ADMIN", msg.sender)
+        );
         require(address(o.pm).code.length > 0, "no PoolManager at POOL_MANAGER");
-        (address want, bytes32 salt) = _mine(o.pm, minL);
+        (address want, bytes32 salt) = _mine(args);
 
         vm.startBroadcast();
         // Explicit call to the CREATE2 factory: same address in simulation and broadcast.
-        (bool ok,) = CREATE2_DEPLOYER.call(
-            abi.encodePacked(salt, type(NetHook).creationCode, abi.encode(o.pm, minL))
-        );
+        (bool ok,) = CREATE2_DEPLOYER.call(abi.encodePacked(salt, type(NetHook).creationCode, args));
         require(ok && want.code.length > 0, "hook deploy failed");
         o.hook = NetHook(want);
         _tokensAndRouters(o);
@@ -61,12 +69,12 @@ contract Deploy is Script {
         _log(o);
     }
 
-    function _mine(IPoolManager pm, uint128 minL) internal view returns (address, bytes32) {
+    function _mine(bytes memory args) internal view returns (address, bytes32) {
         uint160 flags = uint160(
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
         );
-        return HookMiner.find(CREATE2_DEPLOYER, flags, type(NetHook).creationCode, abi.encode(pm, minL));
+        return HookMiner.find(CREATE2_DEPLOYER, flags, type(NetHook).creationCode, args);
     }
 
     function _tokensAndRouters(Out memory o) internal {
@@ -107,6 +115,10 @@ contract Deploy is Script {
         console.log("swapRouter   ", address(o.swapRouter));
         console.log("NetVault     ", address(o.vault));
         console.log("NetAccountant", address(o.vault.accountant()));
+        console.log(
+            "W low/high, min hold floor", o.hook.WINDOW_LOW_FEE(), o.hook.WINDOW_HIGH_FEE(), o.hook.MIN_HOLD_FLOOR()
+        );
+        console.log("hook admin   ", o.hook.admin());
         console.log("vault shares ", o.vault.balanceOf(msg.sender));
     }
 }

@@ -38,20 +38,27 @@ contract NetHook is IHooks {
     error HookNotImplemented();
     error UnsupportedFee(uint24 fee);
     error NotRegistered(int24 tick);
+    error NotAdmin();
+    /// @dev Constructor time parameters out of range: need 0 < windowLow <= windowHigh <= 2^16 - 1, minHoldFloor > 0.
+    error BadTimeParams();
     /// @dev Not raised by the hook; shared with NetVault, which caps PERF at `MAX_PERF_BPS`.
     error PerfTooHigh(uint16 perfBps);
 
     event WindowClosed(PoolId indexed id, uint32 windowId, int40 meanQ8, uint256 lvrIncrementX128);
     event RangeRegistered(PoolId indexed id, bytes32 indexed positionKey, int24 tickLower, int24 tickUpper);
     event RangeDeregistered(PoolId indexed id, bytes32 indexed positionKey, int24 tickLower, int24 tickUpper);
+    event FeeWindowSet(uint24 indexed fee, uint16 window);
 
     // ------------------------------------------------------------------ parameters (spec §2.1)
-    uint32 public constant WINDOW_LOW_FEE = 600; // fee <= 5bp
-    uint32 public constant WINDOW_HIGH_FEE = 3600; // 5bp < fee <= 30bp
+    // Time parameters are set by the constructor (prod: 600 / 3600 / 3600); a demo deployment can use
+    // shorter ones. W is stored in `Meter.window` (uint16), so both windows must fit in 16 bits.
+    uint32 public immutable WINDOW_LOW_FEE; // fee <= 5bp
+    uint32 public immutable WINDOW_HIGH_FEE; // 5bp < fee <= 30bp
     int24 public constant MIN_WIDTH = 200; // ≈ ±1%: narrower positions are not registered
-    uint256 public constant RATE_N_LOW = 144; // EWMA 1/144 per window at W = 600 (≈ 1 day)
-    uint256 public constant RATE_N_HIGH = 24; // 1/24 per window at W = 3600
-    uint32 public constant MIN_HOLD_FLOOR = 3600; // MIN_HOLD = max(3600s, 2·W), spec §2.1
+    // EWMA weights count windows, so the horizon is n·W and scales with W (≈ 1 day at prod W).
+    uint256 public constant RATE_N_LOW = 144; // EWMA 1/144 per window when W <= WINDOW_LOW_FEE (144·W)
+    uint256 public constant RATE_N_HIGH = 24; // 1/24 per window otherwise (24·W)
+    uint32 public immutable MIN_HOLD_FLOOR; // MIN_HOLD = max(MIN_HOLD_FLOOR, 2·W), spec §2.1
     uint16 public constant MAX_PERF_BPS = 3000; // spec §2.1: PERF capped at 30% (enforced by NetVault)
     uint256 public constant H_DUST_DIV = 1_000_000; // H_DUST = deposited value / 1e6 (used by NetVault)
     uint8 public constant MAX_RANGES_PER_CURATOR = 4; // spec §2.1: live registered ranges per registrant
@@ -111,11 +118,38 @@ contract NetHook is IHooks {
     /// @dev Registrant of a registered position (the curator from hookData, else the position owner).
     mapping(PoolId => mapping(bytes32 => address)) public registrant;
     mapping(PoolId => mapping(address => uint8)) public rangesOf;
+    mapping(uint24 => uint16) public feeWindow;
 
-    constructor(IPoolManager _poolManager, uint128 _minRegisterLiquidity) {
+    address public immutable admin;
+
+    constructor(
+        IPoolManager _poolManager,
+        uint128 _minRegisterLiquidity,
+        uint32 windowLow,
+        uint32 windowHigh,
+        uint32 minHoldFloor,
+        address _admin
+    ) {
+        if (windowLow == 0 || windowLow > windowHigh || windowHigh > type(uint16).max || minHoldFloor == 0) {
+            revert BadTimeParams();
+        }
         poolManager = _poolManager;
         minRegisterLiquidity = _minRegisterLiquidity;
+        WINDOW_LOW_FEE = windowLow;
+        WINDOW_HIGH_FEE = windowHigh;
+        MIN_HOLD_FLOOR = minHoldFloor;
+        admin = _admin;
         Hooks.validateHookPermissions(IHooks(address(this)), getHookPermissions());
+    }
+
+    // for demo only
+    /// @notice Sets the window W (seconds) used by pools of fee tier `fee` initialized from now on; 0 clears
+    ///         the tier back to the default fee ranges. Pools already initialized keep their W.
+    function setFeeWindow(uint24 fee, uint16 window) external {
+        if (msg.sender != admin) revert NotAdmin();
+        if (fee > LPFeeLibrary.MAX_LP_FEE) revert UnsupportedFee(fee);
+        feeWindow[fee] = window;
+        emit FeeWindowSet(fee, window);
     }
 
     modifier onlyPoolManager() {
@@ -125,11 +159,11 @@ contract NetHook is IHooks {
 
     function getHookPermissions() public pure returns (Hooks.Permissions memory p) {
         p.afterInitialize = true; // seed the meter, pick W from the fee tier
-        
+
         p.beforeAddLiquidity = true; // first touch
         p.beforeRemoveLiquidity = true; // first touch
         p.beforeSwap = true; // first touch = block-start price
-        
+
         p.afterAddLiquidity = true; // registration
         p.afterRemoveLiquidity = true; // deregistration
         // No return-delta permission: the hook never takes or adds tokens.
@@ -144,10 +178,12 @@ contract NetHook is IHooks {
     {
         uint24 fee = key.fee;
         if (LPFeeLibrary.isDynamicFee(fee)) revert UnsupportedFee(fee);
-        uint32 w;
-        if (fee <= 500) w = WINDOW_LOW_FEE;
-        else if (fee <= 3000) w = WINDOW_HIGH_FEE;
-        else revert UnsupportedFee(fee);
+        uint32 w = feeWindow[fee];
+        if (w == 0) {
+            if (fee <= 500) w = WINDOW_LOW_FEE;
+            else if (fee <= 3000) w = WINDOW_HIGH_FEE;
+            else revert UnsupportedFee(fee);
+        }
 
         PoolId id = key.toId();
         uint32 ts = uint32(block.timestamp);
@@ -329,7 +365,7 @@ contract NetHook is IHooks {
     }
 
     /// @dev EWMA of 1.5·dm/(2^16·W), ticks² per second in X32. dm < 2^58, so x < 2^75.
-    function _nextRate(uint96 rate, int40 prevQ8, int40 newQ8, uint32 W) internal pure returns (uint96) {
+    function _nextRate(uint96 rate, int40 prevQ8, int40 newQ8, uint32 W) internal view returns (uint96) {
         int256 d = int256(newQ8) - int256(prevQ8);
         uint256 x = (uint256(d * d) * 3 * (1 << 32)) / (2 * uint256(W) * (1 << 16));
         uint256 n = W <= WINDOW_LOW_FEE ? RATE_N_LOW : RATE_N_HIGH;
@@ -443,7 +479,7 @@ contract NetHook is IHooks {
         return meter[id];
     }
 
-    function minHold(uint256 W) public pure returns (uint256) {
+    function minHold(uint256 W) public view returns (uint256) {
         return 2 * W > MIN_HOLD_FLOOR ? 2 * W : MIN_HOLD_FLOOR;
     }
 

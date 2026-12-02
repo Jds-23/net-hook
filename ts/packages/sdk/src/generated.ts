@@ -214,6 +214,10 @@ export const netHookAbi = [
         internalType: 'uint128',
         type: 'uint128',
       },
+      { name: 'windowLow', internalType: 'uint32', type: 'uint32' },
+      { name: 'windowHigh', internalType: 'uint32', type: 'uint32' },
+      { name: 'minHoldFloor', internalType: 'uint32', type: 'uint32' },
+      { name: '_admin', internalType: 'address', type: 'address' },
     ],
     stateMutability: 'nonpayable',
   },
@@ -285,6 +289,13 @@ export const netHookAbi = [
     inputs: [],
     name: 'WINDOW_LOW_FEE',
     outputs: [{ name: '', internalType: 'uint32', type: 'uint32' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
+    inputs: [],
+    name: 'admin',
+    outputs: [{ name: '', internalType: 'address', type: 'address' }],
     stateMutability: 'view',
   },
   {
@@ -625,6 +636,13 @@ export const netHookAbi = [
   },
   {
     type: 'function',
+    inputs: [{ name: '', internalType: 'uint24', type: 'uint24' }],
+    name: 'feeWindow',
+    outputs: [{ name: '', internalType: 'uint16', type: 'uint16' }],
+    stateMutability: 'view',
+  },
+  {
+    type: 'function',
     inputs: [],
     name: 'getHookPermissions',
     outputs: [
@@ -733,7 +751,7 @@ export const netHookAbi = [
     inputs: [{ name: 'W', internalType: 'uint256', type: 'uint256' }],
     name: 'minHold',
     outputs: [{ name: '', internalType: 'uint256', type: 'uint256' }],
-    stateMutability: 'pure',
+    stateMutability: 'view',
   },
   {
     type: 'function',
@@ -791,6 +809,16 @@ export const netHookAbi = [
   {
     type: 'function',
     inputs: [
+      { name: 'fee', internalType: 'uint24', type: 'uint24' },
+      { name: 'window', internalType: 'uint16', type: 'uint16' },
+    ],
+    name: 'setFeeWindow',
+    outputs: [],
+    stateMutability: 'nonpayable',
+  },
+  {
+    type: 'function',
+    inputs: [
       { name: '', internalType: 'PoolId', type: 'bytes32' },
       { name: '', internalType: 'int24', type: 'int24' },
     ],
@@ -801,6 +829,20 @@ export const netHookAbi = [
       { name: 'refs', internalType: 'uint32', type: 'uint32' },
     ],
     stateMutability: 'view',
+  },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
+      { name: 'fee', internalType: 'uint24', type: 'uint24', indexed: true },
+      {
+        name: 'window',
+        internalType: 'uint16',
+        type: 'uint16',
+        indexed: false,
+      },
+    ],
+    name: 'FeeWindowSet',
   },
   {
     type: 'event',
@@ -875,7 +917,9 @@ export const netHookAbi = [
     ],
     name: 'WindowClosed',
   },
+  { type: 'error', inputs: [], name: 'BadTimeParams' },
   { type: 'error', inputs: [], name: 'HookNotImplemented' },
+  { type: 'error', inputs: [], name: 'NotAdmin' },
   { type: 'error', inputs: [], name: 'NotPoolManager' },
   {
     type: 'error',

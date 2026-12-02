@@ -45,6 +45,10 @@ contract Deploy7702 is Script {
         address eoa;
         IPoolManager pm;
         uint128 minL;
+        uint32 wLow; // NetHook time parameters (seconds)
+        uint32 wHigh;
+        uint32 holdFloor;
+        address admin;
         address executor;
         bytes32 hookSalt;
         address hook;
@@ -62,6 +66,10 @@ contract Deploy7702 is Script {
         p.eoa = vm.envAddress("EOA");
         p.pm = IPoolManager(vm.envOr("POOL_MANAGER", UNICHAIN_SEPOLIA_POOL_MANAGER));
         p.minL = uint128(vm.envOr("MIN_REGISTER_L", uint256(1e15)));
+        p.wLow = uint32(vm.envOr("WINDOW_LOW", uint256(600)));
+        p.wHigh = uint32(vm.envOr("WINDOW_HIGH", uint256(3600)));
+        p.holdFloor = uint32(vm.envOr("MIN_HOLD_FLOOR", uint256(3600)));
+        p.admin = vm.envOr("ADMIN", p.eoa);
         require(address(p.pm).code.length > 0, "no PoolManager at POOL_MANAGER");
         require(CREATE2_DEPLOYER.code.length > 0, "no CREATE2 factory");
         _addresses(p);
@@ -91,7 +99,7 @@ contract Deploy7702 is Script {
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
         );
-        (p.hook, p.hookSalt) = _mine(flags, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL)));
+        (p.hook, p.hookSalt) = _mine(flags, _hookCode(p));
         address ta = _c2(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA"));
         address tb = _c2(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB"));
         (p.t0, p.t1) = ta < tb ? (ta, tb) : (tb, ta);
@@ -119,9 +127,24 @@ contract Deploy7702 is Script {
         revert("could not mine hook salt");
     }
 
-    /// @dev EOA-scoped salts: a rerun from another EOA never collides with this deployment.
+    /// @dev EOA-scoped salts: a rerun from another EOA never collides with this deployment. Non-default
+    ///      time parameters (a demo pool) are part of the salt, so they get their own tokens, routers and
+    ///      vault; the defaults keep the original prod salts. The hook salt is mined from its init code,
+    ///      which already holds the parameters.
     function _salt(Plan memory p, string memory tag) internal pure returns (bytes32) {
-        return keccak256(abi.encode(p.eoa, tag));
+        if (_defaultTime(p)) return keccak256(abi.encode(p.eoa, tag));
+        return keccak256(abi.encode(p.eoa, tag, p.wLow, p.wHigh, p.holdFloor));
+    }
+
+    function _defaultTime(Plan memory p) internal pure returns (bool) {
+        return p.wLow == 600 && p.wHigh == 3600 && p.holdFloor == 3600;
+    }
+
+    function _hookCode(Plan memory p) internal pure returns (bytes memory) {
+        return
+            abi.encodePacked(
+                type(NetHook).creationCode, abi.encode(p.pm, p.minL, p.wLow, p.wHigh, p.holdFloor, p.admin)
+            );
     }
 
     function _c2(bytes32 salt, bytes memory initCode) internal pure returns (address) {
@@ -162,7 +185,7 @@ contract Deploy7702 is Script {
     ///      already on-chain is left out (the factory reverts on an occupied address).
     function _batchA(Plan memory p) internal view returns (BatchExecutor.Call[] memory c) {
         BatchExecutor.Call[5] memory all = [
-            _create(p.hookSalt, abi.encodePacked(type(NetHook).creationCode, abi.encode(p.pm, p.minL))),
+            _create(p.hookSalt, _hookCode(p)),
             _create(_salt(p, "NTA"), _tokenCode("Net Test A", "NTA")),
             _create(_salt(p, "NTB"), _tokenCode("Net Test B", "NTB")),
             _create(_salt(p, "lpRouter"), _lpRouterCode(p)),
@@ -285,6 +308,8 @@ contract Deploy7702 is Script {
         console.log("swapRouter   ", p.swapRouter);
         console.log("NetVault     ", p.vault);
         console.log("NetAccountant", p.accountant);
+        console.log("W low/high, min hold floor", p.wLow, p.wHigh, p.holdFloor);
+        console.log("hook admin   ", p.admin);
         console.log("poolId");
         console.logBytes32(PoolId.unwrap(p.key.toId()));
     }

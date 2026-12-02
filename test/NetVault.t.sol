@@ -17,6 +17,7 @@ import {FixedPointMathLib} from "solmate/src/utils/FixedPointMathLib.sol";
 import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
+import {HookParams} from "./utils/HookParams.sol";
 import {NetVault} from "../src/NetVault.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
@@ -48,7 +49,7 @@ contract NetVaultTest is Test, Deployers {
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
         ) ^ (0x4444 << 144);
-        deployCodeTo("NetHook.sol:NetHook", abi.encode(manager, uint128(1)), address(flags));
+        deployCodeTo("NetHook.sol:NetHook", HookParams.args(manager, uint128(1)), address(flags));
         hook = NetHook(address(flags));
 
         vm.warp(1_700_000_123);
