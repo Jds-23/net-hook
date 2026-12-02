@@ -1,8 +1,8 @@
+import { demoDeployment } from '@net-hook/sdk'
 import { RotateCcw } from 'lucide-react'
 import { type ReactNode, useId } from 'react'
 import { Button } from '@/components/ui/button.tsx'
 import { type DemoFlow, fixed, type Preview, resetFlow, signed, useDemoFlow } from '@/lib/demoFlow.ts'
-import { demoDeployment } from '@/lib/demoSdk.ts'
 import { cn } from '@/lib/utils.ts'
 import { StepFrame, TxLink } from './common.tsx'
 

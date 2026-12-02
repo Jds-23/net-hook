@@ -1,5 +1,5 @@
+import { demoDeployment } from '@net-hook/sdk'
 import { setFlow, useDemoFlow, useDemoLive } from '@/lib/demoFlow.ts'
-import { demoDeployment } from '@/lib/demoSdk.ts'
 import { shortAddr, tokens } from '@/lib/format.ts'
 import { Cta, LiveStatus, StepFrame, Task, TxLink, useAutoRun } from './common.tsx'
 

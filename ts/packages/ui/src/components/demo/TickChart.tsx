@@ -1,6 +1,6 @@
+import { demoDeployment } from '@net-hook/sdk'
 import { useId } from 'react'
 import type { DemoFlow } from '@/lib/demoFlow.ts'
-import { demoDeployment } from '@/lib/demoSdk.ts'
 
 const W = 720
 const H = 260

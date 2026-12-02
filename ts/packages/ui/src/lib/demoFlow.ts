@@ -1,14 +1,3 @@
-import { useSyncExternalStore } from 'react'
-import {
-  type Address,
-  type Client,
-  erc20Abi,
-  type Hex,
-  maxUint256,
-  type TransactionReceipt,
-  toHex,
-} from 'viem'
-import { getBlock, readContract } from 'viem/actions'
 import {
   approveCall,
   createPairAndPoolCall,
@@ -30,7 +19,18 @@ import {
   swapCall,
   vaultErrorMessage,
   withdrawCall,
-} from './demoSdk.ts'
+} from '@net-hook/sdk'
+import { useSyncExternalStore } from 'react'
+import {
+  type Address,
+  type Client,
+  erc20Abi,
+  type Hex,
+  maxUint256,
+  type TransactionReceipt,
+  toHex,
+} from 'viem'
+import { getBlock, readContract } from 'viem/actions'
 import { errorMessage } from './format.ts'
 import type { SmartAccountClient } from './smartAccount.ts'
 import { executeUserOp, type UserOpState } from './userOp.ts'
@@ -421,7 +421,7 @@ async function runSim({ pub, curator, lp }: RunContext, guard: Guard) {
         const tickBefore = await tickAt(pub, pair.poolId)
         const r = await op(
           curator,
-          [swapCall({ router: d.swapRouter, key, zeroForOne: true, amountIn: d.roundAmount })],
+          [swapCall({ router: d.swapRouter, key, zeroForOne: true, amountSpecified: -d.roundAmount })],
           `Round ${i}/${d.rounds}: trader sells ${pair.sym0}`,
           guard,
         )
@@ -435,7 +435,7 @@ async function runSim({ pub, curator, lp }: RunContext, guard: Guard) {
       }
       const r = await op(
         curator,
-        [swapCall({ router: d.swapRouter, key, zeroForOne: false, amountOut: d.roundAmount })],
+        [swapCall({ router: d.swapRouter, key, zeroForOne: false, amountSpecified: d.roundAmount })],
         `Round ${i}/${d.rounds}: trader buys ${pair.sym0} back`,
         guard,
       )

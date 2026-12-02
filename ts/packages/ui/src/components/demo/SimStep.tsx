@@ -1,5 +1,5 @@
+import { demoDeployment } from '@net-hook/sdk'
 import { useDemoFlow, useDemoLive } from '@/lib/demoFlow.ts'
-import { demoDeployment } from '@/lib/demoSdk.ts'
 import { tokens } from '@/lib/format.ts'
 import { LiveStatus, StepFrame, TxLink, useAutoRun } from './common.tsx'
 import { TickChart } from './TickChart.tsx'
