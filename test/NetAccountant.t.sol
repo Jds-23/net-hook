@@ -114,42 +114,43 @@ contract NetAccountantTest is Test, Deployers {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].emitter != address(vault)) continue;
-            bytes32 t = logs[i].topics[0];
-            if (t == EXIT_FEE) {
-                (uint256 f0, uint256 f1, int256 e, int256 h) =
+            bytes32 eventTopic = logs[i].topics[0];
+            if (eventTopic == EXIT_FEE) {
+                (uint256 feeToken0, uint256 feeToken1, int256 excessOverHurdle, int256 pnlVsHodl) =
                     abi.decode(logs[i].data, (uint256, uint256, int256, int256));
-                _push(f0);
-                _push(f1);
-                _push(uint256(e));
-                _push(uint256(h));
-            } else if (t == DEPOSITED) {
-                (,,, uint128 lF) = abi.decode(logs[i].data, (uint256, uint256, uint256, uint128));
-                _push(lF);
+                _push(feeToken0);
+                _push(feeToken1);
+                _push(uint256(excessOverHurdle)); // E': the event reports the excess after the carry
+                _push(uint256(pnlVsHodl));
+            } else if (eventTopic == DEPOSITED) {
+                (,,, uint128 benchmarkLiquidity) = abi.decode(logs[i].data, (uint256, uint256, uint256, uint128));
+                _push(benchmarkLiquidity);
             }
         }
     }
 
-    function _dep(address who, uint256 a0, uint256 a1) internal returns (uint256 g) {
+    function _dep(address who, uint256 amount0, uint256 amount1) internal returns (uint256 gasSpent) {
         vm.recordLogs();
         vm.prank(who);
-        g = gasleft();
-        uint256 sh = vault.deposit(a0, a1, 0);
-        g -= gasleft();
-        _push(sh);
+        gasSpent = gasleft();
+        uint256 shares = vault.deposit(amount0, amount1, 0);
+        gasSpent -= gasleft();
+        _push(shares);
         _pushLogs();
     }
 
-    function _exit(address who, uint256 sh, bool emergency) internal returns (uint256 g) {
-        (uint256 c0, uint256 c1) = (currency0.balanceOf(CURATOR), currency1.balanceOf(CURATOR));
+    function _exit(address who, uint256 shares, bool emergency) internal returns (uint256 gasSpent) {
+        (uint256 curatorToken0Before, uint256 curatorToken1Before) =
+            (currency0.balanceOf(CURATOR), currency1.balanceOf(CURATOR));
         vm.recordLogs();
         vm.prank(who);
-        g = gasleft();
-        (uint256 o0, uint256 o1) = emergency ? vault.emergencyWithdraw(sh, who) : vault.withdraw(sh, who);
-        g -= gasleft();
-        _push(o0);
-        _push(o1);
-        _push(currency0.balanceOf(CURATOR) - c0);
-        _push(currency1.balanceOf(CURATOR) - c1);
+        gasSpent = gasleft();
+        (uint256 out0, uint256 out1) = emergency ? vault.emergencyWithdraw(shares, who) : vault.withdraw(shares, who);
+        gasSpent -= gasleft();
+        _push(out0);
+        _push(out1);
+        _push(currency0.balanceOf(CURATOR) - curatorToken0Before);
+        _push(currency1.balanceOf(CURATOR) - curatorToken1Before);
         _pushLogs();
     }
 
@@ -166,20 +167,20 @@ contract NetAccountantTest is Test, Deployers {
         _noise(10, 60);
         _step(W, 0);
         _step(1, 0);
-        SwapParams memory sp =
+        SwapParams memory rebalanceSwap =
             SwapParams({zeroForOne: true, amountSpecified: -2e19, sqrtPriceLimitX96: TickMath.MIN_SQRT_PRICE + 1});
         vm.prank(CURATOR);
-        uint256 g = gasleft();
-        uint256 cost = vault.rebalance(-1000, 1400, sp);
-        gasUsed[2] = g - gasleft();
-        _push(cost);
+        uint256 gasBefore = gasleft();
+        uint256 rebalanceCost = vault.rebalance(-1000, 1400, rebalanceSwap);
+        gasUsed[2] = gasBefore - gasleft();
+        _push(rebalanceCost);
         _noise(10, 60);
         _step(W, 0);
         _step(1, 0);
         _moveTo(_sHat());
         gasUsed[1] = _exit(ALICE, vault.balanceOf(ALICE) / 2, false);
-        int24 t = TickMath.getTickAtSqrtPrice(_sHat());
-        _moveTo(TickMath.getSqrtPriceAtTick(t + 200));
+        int24 hatTick = TickMath.getTickAtSqrtPrice(_sHat());
+        _moveTo(TickMath.getSqrtPriceAtTick(hatTick + 200)); // +2% drift: only the emergency exit passes
         gasUsed[3] = _exit(BOB, vault.balanceOf(BOB), true);
         _step(60, 0);
         _moveTo(_sHat());
@@ -191,7 +192,14 @@ contract NetAccountantTest is Test, Deployers {
 
     /// @dev Outcomes of `_scenario` on the base branch (feat/epic14-18-redeploy, before the split), in the
     ///      order recorded: deposits (shares, ℓ_f), rebalance cost, exits (out0, out1, curator +0, +1, ExitFee
-    ///      fee0, fee1, excess, H), then supply and idle. The split is a pure move: every value is equal.
+    ///      fee0, fee1, E', H), then supply and idle. The split is a pure move: every value is equal, with
+    ///      one deliberate exception. The model change "report E' instead of the pre-carry excess" (user
+    ///      approved) re-baselines the reported excess at indices 13, 21 and 29 to E' = excess − hurdleCarry.
+    ///      Fees, shares, ℓ_f, tokens and H are unchanged to the wei.
+    ///        13: ALICE has a carry of 30825083995117635 (top-up after MIN_HOLD): 13005766643253139 − carry
+    ///        21: BOB never topped up, carry 0: unchanged
+    ///        29: ALICE's carry after the partial exit is ⌈carry/2⌉ = 15412541997558818:
+    ///            −62635974933418375 − 15412541997558818
     function _base() internal pure returns (uint256[34] memory r) {
         r = [
             uint256(200009999999999999999), // ALICE deposit: shares
@@ -207,7 +215,7 @@ contract NetAccountantTest is Test, Deployers {
             0,
             0, // ExitFee fee0
             0,
-            13005766643253139, // excess (E' ≤ 0 after the carry: no fee)
+            uint256(int256(-17819317351864496)), // E' (was excess 13005766643253139; E' ≤ 0 after the carry: no fee)
             958678942399777478, // H
             39275952944110242855, // BOB emergencyWithdraw at +2%: out0
             60766644235208357099,
@@ -215,7 +223,7 @@ contract NetAccountantTest is Test, Deployers {
             3648330855755140,
             2358064573395691, // ExitFee fee0
             3648330855755140,
-            29581027767439602, // excess
+            29581027767439602, // E' (= excess, no carry)
             408800745783081045, // H
             57730833757329910720, // ALICE full withdraw: out0
             72429959189521186230,
@@ -223,7 +231,7 @@ contract NetAccountantTest is Test, Deployers {
             0,
             0,
             0,
-            uint256(int256(-62635974933418375)), // excess < 0
+            uint256(int256(-78048516930977193)), // E' < 0 (was excess −62635974933418375)
             485822600983997079, // H
             0, // totalSupply
             0, // idle0
@@ -257,18 +265,18 @@ contract NetAccountantTest is Test, Deployers {
     function test_accountant_mutatorsOnlyVault() public {
         _dep(ALICE, 1e20, 1e20);
         NetAccountant acc = vault.accountant();
-        SqrtPriceX96 s = SqrtPriceX96.wrap(_sHat());
-        Shares sh = Shares.wrap(vault.balanceOf(ALICE));
-        Valuation memory at = Valuation(s, Token1.wrap(1));
+        SqrtPriceX96 sqrtPriceHat = SqrtPriceX96.wrap(_sHat());
+        Shares lpShares = Shares.wrap(vault.balanceOf(ALICE));
+        Valuation memory atHat = Valuation(sqrtPriceHat, Token1.wrap(1));
         address[3] memory callers = [ALICE, CURATOR, address(this)];
         for (uint256 i; i < callers.length; i++) {
             vm.startPrank(callers[i]);
             vm.expectRevert(INetAccountant.NotVault.selector);
-            acc.onDeposit(ALICE, 1e18, 1e18, s, Shares.wrap(0));
+            acc.onDeposit(ALICE, 1e18, 1e18, sqrtPriceHat, Shares.wrap(0));
             vm.expectRevert(INetAccountant.NotVault.selector);
-            acc.onWithdraw(ALICE, Shares.wrap(1), sh, at);
+            acc.onWithdraw(ALICE, Shares.wrap(1), lpShares, atHat);
             vm.expectRevert(INetAccountant.NotVault.selector);
-            acc.onEmergencyWithdraw(ALICE, Shares.wrap(1), sh, at, at);
+            acc.onEmergencyWithdraw(ALICE, Shares.wrap(1), lpShares, atHat, atHat);
             vm.stopPrank();
         }
         assertEq(acc.getAccount(ALICE).benchmark.liquidity, rec[1], "account untouched");
