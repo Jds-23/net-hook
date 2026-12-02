@@ -110,7 +110,7 @@ The hook has no return-delta permission. Every callback returns a zero delta.
 
 ## Built with Unichain
 
-- Every contract is deployed on Unichain Sepolia through a CREATE2 factory, from an EOA delegated with EIP-7702 to a batch executor ([`script/Deploy7702.s.sol`](script/Deploy7702.s.sol)). Deploy batch A: [`0x7179bf…e81e`](https://sepolia.uniscan.xyz/tx/0x7179bf556759aca62baad01fa7e65fddc216c1512ff9e411e3ef0084acc1e81e). Batch B: [`0x4e9a13…676f`](https://sepolia.uniscan.xyz/tx/0x4e9a1393c408d7314d93b4ffe91e829676468e57ad2eb7a66beb02d802ea676f). Vault-side redeploy via `NetVaultFactory` (2026-12-02): [`0x912599…90c3`](https://sepolia.uniscan.xyz/tx/0x9125991640ad4ec687c5590cb6305355bd257a9a7b1db900595eb6433e4890c3). `script/deploy7702.sh` redeploys only the vault side onto a live pool when `HOOK`, `TOKEN0`, `TOKEN1`, `LP_ROUTER` and `SWAP_ROUTER` are all set; the pool is not re-initialised.
+- Every contract is deployed on Unichain Sepolia through a CREATE2 factory, from an EOA delegated with EIP-7702 to a batch executor ([`script/Deploy7702.s.sol`](script/Deploy7702.s.sol)). Deploy batch A (hook, tokens, routers): [`0xe65217…619e`](https://sepolia.uniscan.xyz/tx/0xe652170128ce48dc6cdb5b98aa100f2f9c1a6625ae483b77112c81182bc5619e). Batch B (pool): [`0xec0838…7210`](https://sepolia.uniscan.xyz/tx/0xec0838fe6784059f5d50c3eaab164ccf6440de96af9992690f4d980dd4737210). Vault-side redeploy via `NetVaultFactory` (2026-12-02): [`0x912599…90c3`](https://sepolia.uniscan.xyz/tx/0x9125991640ad4ec687c5590cb6305355bd257a9a7b1db900595eb6433e4890c3). `script/deploy7702.sh` redeploys only the vault side onto a live pool when `HOOK`, `TOKEN0`, `TOKEN1`, `LP_ROUTER` and `SWAP_ROUTER` are all set; the pool is not re-initialised.
 - The meter is designed for 1 s blocks. The spec's accuracy and attack numbers use Unichain's block time, and the first-touch-per-block design keeps the cost per block at one storage write.
 - The UI sends gas-sponsored userOps on Unichain Sepolia. First run from the UI:
 
@@ -138,7 +138,7 @@ Hook gas per transaction, hook frame only:
 | `beforeSwap`, later in the same block | 4,259 |
 | `beforeSwap` that closes a window (once per window per pool) | 54,963 |
 
-Runtime sizes: NetHook 14,310 B, NetVault 16,533 B, NetAccountant 13,880 B (EIP-170 limit 24,576 B).
+Runtime sizes: NetHook 15,067 B, NetVault 17,227 B, NetAccountant 13,246 B, NetVaultFactory 2,392 B (EIP-170 limit 24,576 B).
 
 ## Run locally
 
