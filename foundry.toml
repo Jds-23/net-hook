@@ -8,7 +8,7 @@ optimizer = true
 optimizer_runs = 1000
 via_ir = false
 ffi = true
-fs_permissions = [{ access = "read", path = "./" }, { access = "read-write", path = "./broadcast/7702" }]
+fs_permissions = [{ access = "read", path = "./" }, { access = "read-write", path = "./broadcast/7702" }, { access = "read-write", path = "./broadcast/demo" }]
 
 [fuzz]
 runs = 256

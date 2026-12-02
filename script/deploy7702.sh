@@ -2,6 +2,9 @@
 # 7702-batched Net deployment on Unichain Sepolia (see script/Deploy7702.s.sol).
 # Usage: script/deploy7702.sh [account]   (default account: netdeployer)
 # Env:   RPC_URL (default https://sepolia.unichain.org), SKIP_SMOKE=1 to skip the register/deregister smoke tx.
+#        WINDOW_LOW / WINDOW_HIGH / MIN_HOLD_FLOOR (default 600/3600/3600) pass through to the forge dry run;
+#        non-default values give a separate demo deployment (own salts), e.g. WINDOW_LOW=30 WINDOW_HIGH=30 MIN_HOLD_FLOOR=60.
+#        ADMIN (default the EOA) can call NetHook.setFeeWindow (demo only).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(cast chain-id --rpc-url "${RPC_URL:-https://sepolia.unichain.org}") == 1301 ]] || { echo "RPC is not Unichain Sepolia (1301)"; exit 1; }

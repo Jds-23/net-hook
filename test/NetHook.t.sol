@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {Deployers} from "v4-core/test/utils/Deployers.sol";
 import {IHooks} from "v4-core/src/interfaces/IHooks.sol";
 import {Hooks} from "v4-core/src/libraries/Hooks.sol";
@@ -15,6 +15,7 @@ import {BalanceDelta, toBalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {CurrencyLibrary, Currency} from "v4-core/src/types/Currency.sol";
 
 import {NetHook} from "../src/NetHook.sol";
+import {HookParams} from "./utils/HookParams.sol";
 import {LvrMath} from "../src/libraries/LvrMath.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 
@@ -43,7 +44,7 @@ contract NetHookTest is Test, Deployers {
             Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
                 | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
         ) ^ (0x4444 << 144);
-        deployCodeTo("NetHook.sol:NetHook", abi.encode(manager, uint128(1)), address(flags));
+        deployCodeTo("NetHook.sol:NetHook", HookParams.args(manager, uint128(1)), address(flags));
         hook = NetHook(address(flags));
 
         vm.warp(1_700_000_123);
@@ -505,5 +506,119 @@ contract NetHookTest is Test, Deployers {
         // ≈ 2 SLOAD + 2 SSTORE (nonzero → nonzero, thanks to the +1 bias) + bitmap; v4 pays the same order
         // per initialized tick a swap crosses. Run with --isolate for cold-storage numbers.
         assertLt((griefed - clean) / crossings, 15_000, "per crossing");
+    }
+
+    // ---------------------------------------------------------------- constructor time parameters
+
+    function test_ctor_badTimeParams_reverts() public {
+        vm.expectRevert(NetHook.BadTimeParams.selector);
+        new NetHook(manager, 1, 0, 3600, 3600, HookParams.ADMIN); // zero window
+        vm.expectRevert(NetHook.BadTimeParams.selector);
+        new NetHook(manager, 1, 3601, 3600, 3600, HookParams.ADMIN); // low > high
+        vm.expectRevert(NetHook.BadTimeParams.selector);
+        new NetHook(manager, 1, 600, uint32(type(uint16).max) + 1, 3600, HookParams.ADMIN); // W does not fit Meter.window
+        vm.expectRevert(NetHook.BadTimeParams.selector);
+        new NetHook(manager, 1, 600, 3600, 0, HookParams.ADMIN); // zero floor
+    }
+
+    function test_ctor_prodTimeParams() public view {
+        assertEq(hook.WINDOW_LOW_FEE(), 600);
+        assertEq(hook.WINDOW_HIGH_FEE(), 3600);
+        assertEq(hook.MIN_HOLD_FLOOR(), 3600);
+        assertEq(hook.minHold(600), 3600);
+        assertEq(hook.minHold(3600), 7200);
+    }
+
+    /// @dev Demo deployment (W = 30s, floor 60s) on a 5bp pool: the meter runs 30s windows.
+    function test_demoTimeParams_30sWindow() public {
+        uint160 flags = uint160(
+            Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_ADD_LIQUIDITY_FLAG | Hooks.AFTER_ADD_LIQUIDITY_FLAG
+                | Hooks.BEFORE_REMOVE_LIQUIDITY_FLAG | Hooks.AFTER_REMOVE_LIQUIDITY_FLAG | Hooks.BEFORE_SWAP_FLAG
+        ) ^ (0x5555 << 144);
+        deployCodeTo("NetHook.sol:NetHook", HookParams.args(manager, uint128(1), 30, 30, 60), address(flags));
+        NetHook demo = NetHook(address(flags));
+        assertEq(demo.minHold(30), 60);
+        assertEq(demo.minHold(45), 90);
+
+        (PoolKey memory k,) = initPool(currency0, currency1, IHooks(address(demo)), 500, SQRT_PRICE_1_1);
+        PoolId did = k.toId();
+        modifyLiquidityRouter.modifyLiquidity(
+            k, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
+        );
+        NetHook.Meter memory m = demo.getMeter(did);
+        assertEq(m.window, 30);
+        uint32 wid = m.windowId;
+        assertEq(wid, uint32(block.timestamp) / 30);
+
+        // Last second of the window: no close.
+        vm.roll(block.number + 1);
+        vm.warp(uint256(wid + 1) * 30 - 1);
+        vm.recordLogs();
+        swap(k, true, -1e18, "");
+        assertEq(_windowCloses(address(demo)), 0, "closed early");
+        assertEq(demo.getMeter(did).windowId, wid);
+
+        // First touch at the boundary closes window `wid`.
+        vm.roll(block.number + 1);
+        vm.warp(uint256(wid + 1) * 30);
+        vm.expectEmit(true, false, false, false, address(demo));
+        emit NetHook.WindowClosed(did, wid, 0, 0);
+        swap(k, false, -1e18, "");
+        assertEq(demo.getMeter(did).windowId, wid + 1);
+    }
+
+    function test_setFeeWindow_onlyAdmin() public {
+        vm.expectRevert(NetHook.NotAdmin.selector);
+        hook.setFeeWindow(10000, 120);
+    }
+
+    function test_setFeeWindow_rejectsBadFee() public {
+        vm.startPrank(HookParams.ADMIN);
+        vm.expectRevert(abi.encodeWithSelector(NetHook.UnsupportedFee.selector, uint24(1_000_001)));
+        hook.setFeeWindow(1_000_001, 120);
+        vm.expectRevert(abi.encodeWithSelector(NetHook.UnsupportedFee.selector, uint24(0x800000)));
+        hook.setFeeWindow(0x800000, 120);
+        vm.stopPrank();
+    }
+
+    function test_setFeeWindow_newTier() public {
+        vm.expectEmit(true, false, false, true, address(hook));
+        emit NetHook.FeeWindowSet(10000, 120);
+        vm.prank(HookParams.ADMIN);
+        hook.setFeeWindow(10000, 120);
+        assertEq(hook.feeWindow(10000), 120);
+
+        (PoolKey memory k,) = initPool(currency0, currency1, IHooks(address(hook)), 10000, SQRT_PRICE_1_1);
+        assertEq(hook.getMeter(k.toId()).window, 120);
+    }
+
+    function test_setFeeWindow_overrideLeavesExistingPools() public {
+        vm.startPrank(HookParams.ADMIN);
+        hook.setFeeWindow(500, 30);
+        hook.setFeeWindow(100, 45);
+        vm.stopPrank();
+
+        assertEq(hook.getMeter(id).window, 600);
+        (PoolKey memory k,) = initPool(currency0, currency1, IHooks(address(hook)), 100, SQRT_PRICE_1_1);
+        assertEq(hook.getMeter(k.toId()).window, 45);
+    }
+
+    function test_setFeeWindow_overwriteThenClear() public {
+        vm.startPrank(HookParams.ADMIN);
+        hook.setFeeWindow(3000, 90);
+        hook.setFeeWindow(3000, 120);
+        assertEq(hook.feeWindow(3000), 120);
+        hook.setFeeWindow(3000, 0);
+        vm.stopPrank();
+
+        (PoolKey memory k,) = initPool(currency0, currency1, IHooks(address(hook)), 3000, SQRT_PRICE_1_1);
+        assertEq(hook.getMeter(k.toId()).window, 3600);
+    }
+
+    function _windowCloses(address emitter) internal returns (uint256 n) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter == emitter && logs[i].topics[0] == NetHook.WindowClosed.selector) n++;
+        }
     }
 }

@@ -175,6 +175,10 @@ The vault creates its accountant in its constructor (CREATE from the vault, nonc
 | `H_DUST` | 1e-6 × the account's deposited value | parked positions pay 0 |
 | σ gate | Net applies only to pairs with σ ≳ 10%/yr | Tick quantisation (precision-sparse). Window means dither it away when the price crosses ticks, but stable pairs that sit inside one tick for a whole window still under-read. Not simulated. |
 
+The 600s / 3600s windows and the 3600s `MIN_HOLD` floor are NetHook constructor arguments (`WINDOW_LOW_FEE`, `WINDOW_HIGH_FEE`, `MIN_HOLD_FLOOR`), so a demo deployment can use shorter ones. The prod values are unchanged.
+
+For demos only, the hook's `admin` (a constructor argument) can call `setFeeWindow(fee, W)` to set W for a fee tier, including tiers outside the two defaults; W = 0 clears it. A pool reads W once, at `afterInitialize`, so the setting only applies to pools initialized afterwards.
+
 ### 2.2 State layout
 
 ```solidity
