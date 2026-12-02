@@ -1,4 +1,4 @@
-import { type Address, encodeAbiParameters, type Hex, keccak256, zeroAddress } from 'viem'
+import { type Address, encodeAbiParameters, type Hex, keccak256 } from 'viem'
 import { unichainSepolia } from 'viem/chains'
 
 export type Deployment = {
@@ -109,7 +109,7 @@ export function poolKey(d: Deployment): PoolKey {
 }
 
 /** `DemoPoolFactory` on Unichain Sepolia; zero until deployed. */
-export const DEMO_POOL_FACTORY: Address = zeroAddress
+export const DEMO_POOL_FACTORY: Address = '0xc9c229C1da46cD7117cAfAEcf3384B49b9aA7c1F'
 
 /** Contracts and parameters of the browser demo (mirrors `script/Demo.s.sol`). */
 export type DemoDeployment = {

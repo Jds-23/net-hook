@@ -37,6 +37,7 @@ NetHook with W 30 s on both fee tiers and a 60 s minimum hold, for short live de
 | token1 | [`0xd44a725C2Ea88c42Cbcf7f83ACf20B8Ac61F3E18`](https://sepolia.uniscan.xyz/address/0xd44a725C2Ea88c42Cbcf7f83ACf20B8Ac61F3E18) |
 | PoolModifyLiquidityTest | [`0xFe49fdA2164B9715a79c2313502c328630cE1f17`](https://sepolia.uniscan.xyz/address/0xFe49fdA2164B9715a79c2313502c328630cE1f17) |
 | PoolSwapTest | [`0xc222F72a2B318C668eCb00B194bF2D2d9FEb95B3`](https://sepolia.uniscan.xyz/address/0xc222F72a2B318C668eCb00B194bF2D2d9FEb95B3) |
+| DemoPoolFactory (home page wizard) | [`0xc9c229C1da46cD7117cAfAEcf3384B49b9aA7c1F`](https://sepolia.uniscan.xyz/address/0xc9c229C1da46cD7117cAfAEcf3384B49b9aA7c1F) |
 
 Pool id `0x1c5b83e03e0a909ef3dc683c37f55c9c8a36d4423aa55a050948450b5dd55b3d`.
 
