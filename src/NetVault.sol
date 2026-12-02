@@ -34,7 +34,7 @@ import {CloneArgs} from "./libraries/CloneArgs.sol";
 ///      no account and takes no exit fee for it. The vault books the curator side through per-share
 ///      indices (fees, realised LVR, L·seconds inside, rebalance cost) updated at every vault action. The
 ///      per-LP accounts, the exit fee rule and the preview views live in `accountant` (NetAccountant,
-///      created by this constructor, #32); the vault calls it on deposit and withdraw, then moves the
+///      a clone created at `initialize`, #32); the vault calls it on deposit and withdraw, then moves the
 ///      tokens and emits the events.
 contract NetVault is ERC20, IUnlockCallback {
     using PoolIdLibrary for PoolKey;

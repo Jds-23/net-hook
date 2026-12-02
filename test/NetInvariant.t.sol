@@ -148,8 +148,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
             }),
             PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
             ""
-        ) {}
-        catch (bytes memory r) {
+        ) {} catch (bytes memory r) {
             // Only reverts raised inside a hook call count (v4 wraps them); v4's own price-limit and
             // liquidity reverts are not the meter's.
             if (r.length >= 4 && bytes4(r) == CustomRevert.WrappedError.selector) {
@@ -187,8 +186,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
             key,
             ModifyLiquidityParams({tickLower: los[i], tickUpper: his[i], liquidityDelta: dl, salt: bytes32(i + 1)}),
             fresh ? abi.encodePacked(bytes1(0x01), abi.encode(CURATOR)) : bytes("")
-        ) {}
-            catch {}
+        ) {} catch {}
     }
 
     function h_remove(uint256 i, uint256 frac, uint256 dt) external {
@@ -205,11 +203,13 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
         try modifyLiquidityRouter.modifyLiquidity(
             key,
             ModifyLiquidityParams({
-                tickLower: los[i], tickUpper: his[i], liquidityDelta: -int256(uint256(lRem)), salt: bytes32(i + 1)
+                tickLower: los[i],
+                tickUpper: his[i],
+                liquidityDelta: -int256(uint256(lRem)),
+                salt: bytes32(i + 1)
             }),
             ""
-        ) {}
-        catch {
+        ) {} catch {
             return; // the test router asserts a removal returns tokens; dust removals can return 0
         }
         claimsMinted += manager.balanceOf(CURATOR, currency0.toId()) - c0;
@@ -326,8 +326,7 @@ contract NetInvariantTest is StdInvariant, Test, Deployers {
                 amountSpecified: a,
                 sqrtPriceLimitX96: zfo ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
             })
-        ) {}
-            catch {}
+        ) {} catch {}
     }
 
     /// @dev Coverage, visible with -vv.

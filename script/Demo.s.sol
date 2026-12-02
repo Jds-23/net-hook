@@ -16,6 +16,8 @@ import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {NetVault} from "../src/NetVault.sol";
+import {NetVaultFactory} from "../src/NetVaultFactory.sol";
+import {NetAccountant} from "../src/NetAccountant.sol";
 import {NetAccountant} from "../src/NetAccountant.sol";
 
 /// @notice Step-by-step LP demo on a fast NetHook (W 30 s, min hold 60 s), one phase per forge invocation.
@@ -113,11 +115,17 @@ contract Demo is Script {
             key, ModifyLiquidityParams({tickLower: -FULL, tickUpper: FULL, liquidityDelta: int256(uint256(BACKGROUND_L)), salt: 0}), ""
         );
         console.log("curator added full-range background liquidity");
-        NetVault vault = new NetVault(e.pm, e.hook, key, e.curator, PERF_BPS, VAULT_LO, VAULT_HI, CAP_BPS, CAP_BPS);
+        NetVault vault = _deployVault(e, key);
         vm.stopBroadcast();
         console.log(string.concat("deployed vault ", vm.toString(address(vault)), " range [-1980, 1980), curator cut 20% of excess"));
 
         _save(State({name: name, sym0: t0.symbol(), sym1: t1.symbol(), key: key, vault: vault}));
+    }
+
+    /// @dev Implementations, factory, then the vault as a clone (stack: kept out of `setup`).
+    function _deployVault(Env memory e, PoolKey memory key) internal returns (NetVault) {
+        NetVaultFactory factory = new NetVaultFactory(new NetVault(e.pm, e.hook, new NetAccountant(e.pm, e.hook)));
+        return factory.createVault(key, e.curator, PERF_BPS, VAULT_LO, VAULT_HI, CAP_BPS, CAP_BPS, bytes32(0));
     }
 
     /// @notice The LP approves the vault and deposits both tokens.

@@ -97,9 +97,8 @@ contract NetVaultTest is Test, Deployers {
     function _step(uint32 dt, int256 amount) internal {
         vm.roll(block.number + 1);
         vm.warp(block.timestamp + dt);
-        if (amount != 0) {
-            swap(key, amount > 0, -(amount > 0 ? amount : -amount), "");
-        } else {
+        if (amount != 0) swap(key, amount > 0, -(amount > 0 ? amount : -amount), "");
+        else {
             modifyLiquidityRouter.modifyLiquidity(
                 key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 0, salt: 0}), ""
             );
@@ -786,9 +785,7 @@ contract NetVaultTest is Test, Deployers {
         (, uint256 fee1) = _exit(ALICE, sa * 2 / 5);
         assertEq(fee1, 0, "under water: no fee");
         uint256 saRem = vault.balanceOf(ALICE);
-        assertEq(
-            vault.accountant().getLp(ALICE).hwmCarry, (carryBefore * saRem + sa - 1) / sa, "carry scaled, rounded up"
-        );
+        assertEq(vault.accountant().getLp(ALICE).hwmCarry, (carryBefore * saRem + sa - 1) / sa, "carry scaled, rounded up");
         _recover(120);
         uint256 sb = vault.balanceOf(BOB);
         (, uint256 feeA) = _exit(ALICE, saRem);

@@ -32,9 +32,9 @@ interface INetVaultState {
 ///         LP's benchmark, HODL cap and high-water mark, the exit fee and the preview views. Split out of
 ///         NetVault (#32) for EIP-170; the rules, rounding and order of operations are the vault's.
 /// @dev One implementation per (pool manager, hook); each vault runs a Solady clone of it with immutable
-///      args `abi.encodePacked(vault, id, perfBps)`, created by the vault (CREATE from the vault, nonce 1). Only the vault mutates
-///      accounts, at the same point of its flow where the vault booked them before the split (after its
-///      `_sync`, before shares or liquidity change on exit, after the mint on deposit). Vault state is read
+///      args `abi.encodePacked(vault, id, perfBps)`, created by the vault (CREATE from the vault, nonce 1).
+///      Only the vault mutates accounts, at the same point of its flow where the vault booked them before
+///      the split (after its `_sync`, before shares or liquidity change on exit, after the mint on deposit). Vault state is read
 ///      through the vault's getters at call time; what the vault would see differently mid-flow (shares
 ///      before the mint, the vault value at P̂ and at the live price) is passed in.
 contract NetAccountant {

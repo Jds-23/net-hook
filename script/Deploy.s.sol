@@ -107,10 +107,9 @@ contract Deploy is Script {
             hooks: IHooks(address(o.hook))
         });
         o.pm.initialize(key, TickMath.getSqrtPriceAtTick(0));
-        o.lpRouter
-            .modifyLiquidity(
-                key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
-            );
+        o.lpRouter.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: -60000, tickUpper: 60000, liquidityDelta: 1e21, salt: 0}), ""
+        );
     }
 
     function _log(Out memory o) internal view {
