@@ -10,7 +10,6 @@ import {StateLibrary} from "v4-core/src/libraries/StateLibrary.sol";
 import {Position} from "v4-core/src/libraries/Position.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 import {FullMath} from "v4-core/src/libraries/FullMath.sol";
-import {FixedPoint128} from "v4-core/src/libraries/FixedPoint128.sol";
 import {PoolKey} from "v4-core/src/types/PoolKey.sol";
 import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {BalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
@@ -20,9 +19,9 @@ import {LiquidityAmounts} from "v4-periphery/src/libraries/LiquidityAmounts.sol"
 
 import {NetHook} from "./NetHook.sol";
 import {NetMath} from "./libraries/NetMath.sol";
-import {Idx, VaultIdx} from "./libraries/VaultIdx.sol";
+import {VaultIdx, VaultIndices} from "./libraries/VaultIdx.sol";
 import {NetAccountant} from "./NetAccountant.sol";
-import {Token1, SqrtPriceX96, Shares} from "./types/Units.sol";
+import {Token1, GrowthX128, SqrtPriceX96, Shares} from "./types/Units.sol";
 import {ExitQuote, Valuation} from "./accounting/ExitFee.sol";
 
 /// @title NetVault (phase 3: per-LP accounts)
@@ -86,7 +85,7 @@ contract NetVault is ERC20, IUnlockCallback {
     uint256 public idle0; // tokens held by the vault outside the position (collected fees, leftovers)
     uint256 public idle1;
 
-    Idx public idx;
+    VaultIndices public idx; // curator-side growth per share, booked at each sync (spec §2.5)
     uint256 public lvrInsideSnapX128; // hook lvrGrowthInside of the current range at the last sync
     uint64 public secondsInsideSnap;
 
@@ -276,10 +275,14 @@ contract NetVault is ERC20, IUnlockCallback {
         _takeToIdle(d);
         uint256 fv = NetMath.value0(uint256(int256(d.amount0())), _sHat(), false) + uint256(int256(d.amount1()));
         (uint256 lvrIn, uint64 secIn) = hook.lvrGrowthInside(id, tickLower, tickUpper);
-        Idx memory x = idx;
+        VaultIndices memory x = idx;
+        GrowthX128 lvrInsideGrowth = GrowthX128.wrap(lvrIn) - GrowthX128.wrap(lvrInsideSnapX128);
+        uint64 secondsInside;
+        // Intended wrap: secondsInside is a wrapping inside-growth value; the difference is the growth since the sync.
         unchecked {
-            VaultIdx.accrue(x, fv, lvrIn - lvrInsideSnapX128, secIn - secondsInsideSnap, l, totalSupply);
+            secondsInside = secIn - secondsInsideSnap;
         }
+        VaultIdx.accrue(x, Token1.wrap(fv), lvrInsideGrowth, secondsInside, l, Shares.wrap(totalSupply));
         idx = x;
         lvrInsideSnapX128 = lvrIn;
         secondsInsideSnap = secIn;
@@ -348,9 +351,8 @@ contract NetVault is ERC20, IUnlockCallback {
         tickUpper = hi;
         if (idle0 > 0 || idle1 > 0) _addLiquidity(address(this), idle0, idle1);
         if (cost > 0) {
-            unchecked {
-                idx.cost += FullMath.mulDivRoundingUp(cost, FixedPoint128.Q128, totalSupply);
-            }
+            idx.rebalanceCostPerShare =
+                idx.rebalanceCostPerShare + VaultIdx.rebalanceCostPerShare(Token1.wrap(cost), Shares.wrap(totalSupply)); // wraps, as an index
         }
         emit Rebalanced(lo, hi, cost);
     }

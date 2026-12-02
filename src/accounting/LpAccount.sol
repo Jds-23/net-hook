@@ -4,6 +4,7 @@ pragma solidity ^0.8.26;
 import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 
 import {Token1, GrowthX128, SqrtPriceX96, Shares, ProRata} from "../types/Units.sol";
+import {VaultIndices} from "../libraries/VaultIdx.sol";
 
 // ====================================================================== account layout (spec §2.5)
 
@@ -49,14 +50,7 @@ struct AccountState {
 }
 
 // ====================================================================== index readings
-
-/// @notice The NetVault per-share indices (`NetVault.idx`), as booked or as a sync now would book them.
-struct VaultIndices {
-    GrowthX128 feesPerShare;
-    GrowthX128 lvrPerShare;
-    uint256 liquiditySecondsPerShareX64; // L·seconds per share, X64, wraps mod 2^256
-    GrowthX128 rebalanceCostPerShare;
-}
+// (`VaultIndices`, the vault's per-share indices, is declared with its update rule in `VaultIdx`.)
 
 /// @notice The hook's benchmark indices now, per unit of full-range liquidity.
 struct BenchmarkIndices {

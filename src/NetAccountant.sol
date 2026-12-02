@@ -9,10 +9,10 @@ import {PoolId} from "v4-core/src/types/PoolId.sol";
 
 import {NetHook} from "./NetHook.sol";
 import {LvrMath} from "./libraries/LvrMath.sol";
-import {Idx, VaultIdx} from "./libraries/VaultIdx.sol";
+import {VaultIdx, VaultIndices} from "./libraries/VaultIdx.sol";
 import {Token1, GrowthX128, SqrtPriceX96, Shares, ProRata} from "./types/Units.sol";
 import {INetAccountant, INetVaultState} from "./interfaces/INetAccountant.sol";
-import {AccountState, Accruals, BenchmarkIndices, LpAccount, VaultIndices} from "./accounting/LpAccount.sol";
+import {AccountState, Accruals, BenchmarkIndices, LpAccount} from "./accounting/LpAccount.sol";
 import {ExitFee, ExitQuote, MeterSnapshot, PnlSinceEntry, Redemption, Valuation} from "./accounting/ExitFee.sol";
 
 /// @title NetAccountant
@@ -221,8 +221,9 @@ contract NetAccountant is INetAccountant {
     }
 
     /// @dev The vault's per-share indices as booked at its last sync.
-    function _bookedVaultIndices() internal view returns (VaultIndices memory) {
-        return _toVaultIndices(_bookedIdx());
+    function _bookedVaultIndices() internal view returns (VaultIndices memory booked) {
+        (booked.feesPerShare, booked.lvrPerShare, booked.liquiditySecondsPerShareX64, booked.rebalanceCostPerShare) =
+            vault.idx();
     }
 
     /// @dev The vault's indices as a sync now would leave them, and the token1 value (at P̂) of the fees
@@ -230,31 +231,24 @@ contract NetAccountant is INetAccountant {
     function _vaultIndicesIfSyncedNow(VaultRange memory range)
         internal
         view
-        returns (VaultIndices memory, Token1 uncollectedFees)
+        returns (VaultIndices memory indices, Token1 uncollectedFees)
     {
-        Idx memory booked = _bookedIdx();
-        if (range.liquidity == 0) return (_toVaultIndices(booked), Token1.wrap(0));
+        indices = _bookedVaultIndices();
+        if (range.liquidity == 0) return (indices, Token1.wrap(0));
         uncollectedFees = _uncollectedFees(range);
-        _accrueSinceSync(booked, range, uncollectedFees);
-        return (_toVaultIndices(booked), uncollectedFees);
+        _accrueSinceSync(indices, range, uncollectedFees);
     }
 
     /// @dev Add to `booked` what `NetVault._sync` would book now: the fees collected and the range's LVR and
     ///      seconds inside since the vault's range snapshots.
-    function _accrueSinceSync(Idx memory booked, VaultRange memory range, Token1 collectedFees) internal view {
+    function _accrueSinceSync(VaultIndices memory booked, VaultRange memory range, Token1 collectedFees) internal view {
         (uint256 lvrInsideX128, uint64 secondsInside) = hook.lvrGrowthInside(poolId, range.tickLower, range.tickUpper);
-        // Intended wrap: both are wrapping inside-growth values; the difference is the growth since the sync.
+        GrowthX128 lvrInsideGrowth = GrowthX128.wrap(lvrInsideX128) - GrowthX128.wrap(vault.lvrInsideSnapX128());
+        // Intended wrap: secondsInside is a wrapping inside-growth value; the difference is the growth since the sync.
         unchecked {
-            lvrInsideX128 -= vault.lvrInsideSnapX128();
             secondsInside -= vault.secondsInsideSnap();
         }
-        VaultIdx.accrue(
-            booked, collectedFees.raw(), lvrInsideX128, secondsInside, range.liquidity, range.totalSupply.raw()
-        );
-    }
-
-    function _bookedIdx() internal view returns (Idx memory booked) {
-        (booked.fee, booked.lvr, booked.lsec, booked.cost) = vault.idx();
+        VaultIdx.accrue(booked, collectedFees, lvrInsideGrowth, secondsInside, range.liquidity, range.totalSupply);
     }
 
     /// @dev ⌊L·ΔfeeGrowthInside0/2^128⌋ valued at P̂ (down) + ⌊L·ΔfeeGrowthInside1/2^128⌋, as `NetVault._sync`.
@@ -271,15 +265,6 @@ contract NetAccountant is INetAccountant {
             fees1 = FullMath.mulDiv(feeGrowthInside1 - feeGrowthInside1Last, range.liquidity, FixedPoint128.Q128);
         }
         return _sqrtPriceHat().valueToken0Down(fees0) + Token1.wrap(fees1);
-    }
-
-    function _toVaultIndices(Idx memory idx) internal pure returns (VaultIndices memory) {
-        return VaultIndices({
-            feesPerShare: GrowthX128.wrap(idx.fee),
-            lvrPerShare: GrowthX128.wrap(idx.lvr),
-            liquiditySecondsPerShareX64: idx.lsec,
-            rebalanceCostPerShare: GrowthX128.wrap(idx.cost)
-        });
     }
 
     // ================================================================== reads: hook

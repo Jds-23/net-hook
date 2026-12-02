@@ -6,14 +6,8 @@ import {FullMath} from "v4-core/src/libraries/FullMath.sol";
 import {TickMath} from "v4-core/src/libraries/TickMath.sol";
 
 import {Token1, GrowthX128, SqrtPriceX96, Shares} from "../src/types/Units.sol";
-import {
-    AccountState,
-    Accruals,
-    BenchmarkIndices,
-    LpAccount,
-    Principal,
-    VaultIndices
-} from "../src/accounting/LpAccount.sol";
+import {AccountState, Accruals, BenchmarkIndices, LpAccount, Principal} from "../src/accounting/LpAccount.sol";
+import {VaultIndices} from "../src/libraries/VaultIdx.sol";
 import {NetMath} from "../src/libraries/NetMath.sol";
 
 /// @notice Holds LP accounts in storage and exposes every `LpAccount` step externally.

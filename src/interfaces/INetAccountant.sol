@@ -5,14 +5,22 @@ import {IPoolManager} from "v4-core/src/interfaces/IPoolManager.sol";
 import {PoolId} from "v4-core/src/types/PoolId.sol";
 
 import {NetHook} from "../NetHook.sol";
-import {SqrtPriceX96, Shares} from "../types/Units.sol";
+import {GrowthX128, SqrtPriceX96, Shares} from "../types/Units.sol";
 import {AccountState} from "../accounting/LpAccount.sol";
 import {ExitQuote, PnlSinceEntry, Valuation} from "../accounting/ExitFee.sol";
 
 /// @notice The NetVault state the accountant reads (public getters of NetVault).
 interface INetVaultState {
-    /// @dev The per-share indices (`Idx`): fee, lvr (GrowthX128), lsec (L·s per share X64), cost (GrowthX128).
-    function idx() external view returns (uint256 fee, uint256 lvr, uint256 lsec, uint256 cost);
+    /// @dev The vault's per-share indices (`VaultIndices`) as booked at its last sync.
+    function idx()
+        external
+        view
+        returns (
+            GrowthX128 feesPerShare,
+            GrowthX128 lvrPerShare,
+            uint256 liquiditySecondsPerShareX64,
+            GrowthX128 rebalanceCostPerShare
+        );
     function liquidity() external view returns (uint128);
     function tickLower() external view returns (int24);
     function tickUpper() external view returns (int24);
