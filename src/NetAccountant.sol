@@ -215,6 +215,8 @@ contract NetAccountant is INetAccountant {
     }
 
     /// @dev The LP's part of the vault's liquidity: ⌊L · lpShares / totalSupply⌋ (0 with no supply).
+    ///      Rounded down: curator-favouring by < 1 L (less vault LVR, so a slightly higher fee), kept from main.
+    ///      One of two deliberate exceptions to the LP-favouring rounding rule (the other: ExitFee's open span).
     function _lpLiquidity(VaultRange memory range, Shares lpShares) internal pure returns (uint256) {
         if (range.totalSupply.isZero()) return 0;
         return ProRata.down(range.liquidity, lpShares, range.totalSupply);
@@ -281,9 +283,11 @@ contract NetAccountant is INetAccountant {
         return BenchmarkIndices({feeIndex: GrowthX128.wrap(hook.phiGNow(poolId)) + lvrIndex, lvrIndex: lvrIndex});
     }
 
+    /// @dev Whether an account entered at `entryTimestamp` is still inside MIN_HOLD at the hook's meter time:
+    ///      `ExitFee.isShortHold` (spec §2.6), the same rule the exit applies through `MeterSnapshot`.
     function _isShortHold(uint32 entryTimestamp) internal view returns (bool) {
         NetHook.Meter memory meter = hook.getMeter(poolId);
-        return meter.lastTs - uint256(entryTimestamp) < hook.minHold(meter.window);
+        return ExitFee.isShortHold(meter.lastTs - uint256(entryTimestamp), hook.minHold(meter.window));
     }
 
     function _meterSnapshot(uint32 entryTimestamp, VaultRange memory range)

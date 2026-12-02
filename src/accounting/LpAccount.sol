@@ -74,8 +74,11 @@ struct Accruals {
 ///         fraction (partial exit), close. Pure bookkeeping: callers read the indices (vault and hook) and
 ///         pass them in, so every step is testable without a pool. Spec §2.5; rules unchanged from the old
 ///         `NetAccountant._checkpoint/_merge/_scale`.
-/// @dev Rounding everywhere favours the LP (a lower exit fee): curator fees round DOWN; curator LVR,
-///      L·seconds, rebalance cost, benchmark fees and LVR, ℓ_f, principal and the carry round UP.
+/// @dev Rounding in every step here favours the LP (a lower exit fee): curator fees round DOWN; curator LVR,
+///      L·seconds, rebalance cost, benchmark fees and LVR, ℓ_f, principal and the carry round UP. The two
+///      exceptions, both curator-favouring by < 1 unit and kept from main, are at exit: the LP's liquidity
+///      ⌊L · lpShares / totalSupply⌋ (`NetAccountant._lpLiquidity`) and the short-hold open span τ + ⌊W/2⌋
+///      (`ExitFee.pnlShortHold`).
 ///      Gas rule: each step writes every slot AT MOST ONCE. Intermediate values (accruals, the zeroed
 ///      benchmark after a merge, the scaled totals of a partial exit) are computed in an `Accruals` memory
 ///      struct and committed by one `crystallise`. Writing a total and then overwriting it (e.g. 0 → x → 0)
@@ -89,9 +92,11 @@ library LpAccount {
         return account.entryTimestamp != 0;
     }
 
-    /// @notice Open an empty account now: entryTimestamp = block.timestamp, snapshots = the indices now,
-    ///         every total zero. Replaces the `entryTs == 0` branch of the old `onDeposit`.
-    /// @dev Equivalent to a checkpoint at 0 shares and ℓ_f = 0 (books nothing, moves the snapshots).
+    /// @notice Open an account now: writes entryTimestamp = block.timestamp and the snapshots = the indices
+    ///         now. Replaces the `entryTs == 0` branch of the old `onDeposit`.
+    /// @dev Precondition: the account is closed or never existed (`!isOpen`), so every field is zero (`close`
+    ///      deletes the whole struct). Totals, principal, ℓ_f and the carry are not written: they stay zero.
+    ///      Equivalent to a checkpoint at 0 shares and ℓ_f = 0 (books nothing, moves the snapshots).
     function open(AccountState storage account, VaultIndices memory vaultNow, BenchmarkIndices memory benchmarkNow)
         internal
     {

@@ -50,7 +50,7 @@ contract VaultIdxTest is Test {
     function testFuzz_rebalanceCostPerShare_matchesUntyped(uint128 cost, uint256 supply) public pure {
         supply = bound(supply, 1, type(uint256).max);
         assertEq(
-            VaultIdx.rebalanceCostPerShare(Token1.wrap(cost), Shares.wrap(supply)).raw(),
+            VaultIdx.rebalanceCostPerShareUp(Token1.wrap(cost), Shares.wrap(supply)).raw(),
             FullMath.mulDivRoundingUp(cost, FixedPoint128.Q128, supply)
         );
     }

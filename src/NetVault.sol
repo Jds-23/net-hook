@@ -351,8 +351,8 @@ contract NetVault is ERC20, IUnlockCallback {
         tickUpper = hi;
         if (idle0 > 0 || idle1 > 0) _addLiquidity(address(this), idle0, idle1);
         if (cost > 0) {
-            idx.rebalanceCostPerShare =
-                idx.rebalanceCostPerShare + VaultIdx.rebalanceCostPerShare(Token1.wrap(cost), Shares.wrap(totalSupply)); // wraps, as an index
+            idx.rebalanceCostPerShare = idx.rebalanceCostPerShare
+                + VaultIdx.rebalanceCostPerShareUp(Token1.wrap(cost), Shares.wrap(totalSupply)); // wraps, as an index
         }
         emit Rebalanced(lo, hi, cost);
     }

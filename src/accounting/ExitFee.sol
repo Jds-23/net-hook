@@ -57,7 +57,9 @@ struct ExitQuote {
 ///         valuation. Nothing here reads state, so one set of accruals can be priced at P̂ and at the live
 ///         price (emergency exit) and compared. Names: glossary in docs/accountant-design.md.
 /// @dev Rounding: the fee rounds DOWN; LVR, stubs and the HODL basis round UP (LP-favouring); the LP's
-///      value rounds DOWN.
+///      value rounds DOWN. Two deliberate exceptions, kept from main, round DOWN in the curator's favour (less
+///      vault LVR, so a slightly higher fee): the LP's liquidity ⌊L · lpShares / totalSupply⌋ (< 1 L, computed
+///      by the caller) and the short-hold open span τ + ⌊W/2⌋ (< 1 s).
 library ExitFee {
     /// @dev H at or below hodlValue / H_DUST_DIVISOR pays no fee (spec §2.1 H_DUST = 1e-6 of deposits).
     uint256 internal constant H_DUST_DIVISOR = 1_000_000;
@@ -65,23 +67,25 @@ library ExitFee {
 
     // ------------------------------------------------------------------ P&L since entry
 
-    /// @notice Whether the short-hold rule applies: hold < MIN_HOLD (spec §2.6).
-    function isShortHold(MeterSnapshot memory meter) internal pure returns (bool) {
-        return meter.holdSeconds < meter.minHoldSeconds;
+    /// @notice Whether the short-hold rule applies: hold < MIN_HOLD (spec §2.6). The one rule for both the
+    ///         exit (`pnlSinceEntry`) and the top-up merge (`NetAccountant._isShortHold`).
+    function isShortHold(uint256 holdSeconds, uint256 minHoldSeconds) internal pure returns (bool) {
+        return holdSeconds < minHoldSeconds;
     }
 
     /// @notice P&L since entry for an account with totals `accrued`, if it exited now. Dispatches to the
     ///         short-hold rule or to realised + exit stub. Replaces the old `_pnlSinceEntry`.
     /// @param accrued the account's totals at the exit shares (`LpAccount.accruedSince`)
     /// @param benchmarkLiquidity ℓ_f
-    /// @param lpLiquidity the LP's part of the vault's range, ⌊L · lpShares / totalSupply⌋
+    /// @param lpLiquidity the LP's part of the vault's range, ⌊L · lpShares / totalSupply⌋ (rounded down:
+    ///        curator-favouring by < 1 L, kept from main)
     function pnlSinceEntry(
         Accruals memory accrued,
         uint128 benchmarkLiquidity,
         uint256 lpLiquidity,
         MeterSnapshot memory meter
     ) internal pure returns (PnlSinceEntry memory pnl) {
-        return isShortHold(meter)
+        return isShortHold(meter.holdSeconds, meter.minHoldSeconds)
             ? pnlShortHold(accrued, benchmarkLiquidity, lpLiquidity, meter)
             : pnlWithExitStub(accrued, benchmarkLiquidity, lpLiquidity, meter);
     }
@@ -89,10 +93,11 @@ library ExitFee {
     /// @notice Short hold (spec §2.6): book the EXPECTED LVR at the EWMA rate instead of realised + stub.
     /// @dev Fees and rebalance cost as accrued. With e(t) = NetMath.expectedPerL(rate, t, √P̂) (X128):
     ///          liquiditySeconds = accrued.vaultLiquiditySeconds
-    ///                             + (vaultRangeActive ? lpLiquidity · (τ + W/2) : 0)      (open span)
+    ///                             + (vaultRangeActive ? lpLiquidity · (τ + ⌊W/2⌋) : 0)    (open span)
     ///          liquiditySeconds = min(liquiditySeconds, lpLiquidity · hold)
     ///          vaultLvr     = ⌈liquiditySeconds · e(1) / 2^128⌉
     ///          benchmarkLvr = ⌈ℓ_f · e(hold) / 2^128⌉          (whole hold; ignores accrued.benchmarkLvr)
+    ///      The open span τ + ⌊W/2⌋ is rounded down: curator-favouring by < 1 s, kept from main.
     function pnlShortHold(
         Accruals memory accrued,
         uint128 benchmarkLiquidity,
@@ -107,7 +112,8 @@ library ExitFee {
         // open span is an estimate, so cap the total at what the LP's part could have spent in the hold.
         uint256 liquiditySeconds = accrued.vaultLiquiditySeconds;
         if (meter.vaultRangeActive) {
-            uint256 openSpanSeconds = meter.secondsIntoWindow + meter.windowSeconds / 2; // τ + ⌊W/2⌋
+            // τ + ⌊W/2⌋, rounded down: curator-favouring by < 1 s (less vault LVR), kept from main.
+            uint256 openSpanSeconds = meter.secondsIntoWindow + meter.windowSeconds / 2;
             liquiditySeconds = liquiditySeconds + lpLiquidity * openSpanSeconds;
         }
         uint256 maxLiquiditySeconds = lpLiquidity * meter.holdSeconds;
@@ -202,24 +208,27 @@ library ExitFee {
     ///             fee = (E' > 0 && H > dust) ? ⌊⌊min(E', H) · redeemed / lpSharesBefore⌋ · perfBps / 10⁴⌋ : 0
     ///         Both divisions round DOWN (LP-favouring). Was `NetMath.perfFee`, which took the pre-carry
     ///         excess and the carry; the caller now passes E' = `excessOverHurdle`.
+    /// @param signedExcessOverHurdle E', signed (`excessOverHurdle`)
+    /// @param signedPnlVsHodl H, signed (`pnlVsHodl`)
     /// @param dust H at or below this pays 0 (hodlValue / H_DUST_DIVISOR)
     function performanceFee(
-        int256 excessOverHurdle_,
-        int256 pnlVsHodl_,
+        int256 signedExcessOverHurdle,
+        int256 signedPnlVsHodl,
         Token1 dust,
         uint16 perfBps,
         Shares redeemed,
         Shares lpSharesBefore
     ) internal pure returns (Token1 fee) {
-        if (excessOverHurdle_ <= 0 || pnlVsHodl_ <= 0) return Token1.wrap(0);
+        if (signedExcessOverHurdle <= 0 || signedPnlVsHodl <= 0) return Token1.wrap(0);
         // casting to 'uint256' is safe because both are positive here (checked above)
         // forge-lint: disable-next-line(unsafe-typecast)
-        Token1 excess = Token1.wrap(uint256(excessOverHurdle_));
+        Token1 positiveExcessOverHurdle = Token1.wrap(uint256(signedExcessOverHurdle)); // E'
         // casting to 'uint256' is safe because both are positive here (checked above)
         // forge-lint: disable-next-line(unsafe-typecast)
-        Token1 hodlPnl = Token1.wrap(uint256(pnlVsHodl_));
-        if (hodlPnl <= dust) return Token1.wrap(0);
-        Token1 feeBase = excess < hodlPnl ? excess : hodlPnl; // min(E', H), whole account
+        Token1 positivePnlVsHodl = Token1.wrap(uint256(signedPnlVsHodl)); // H
+        if (positivePnlVsHodl <= dust) return Token1.wrap(0);
+        // min(E', H), whole account
+        Token1 feeBase = positiveExcessOverHurdle < positivePnlVsHodl ? positiveExcessOverHurdle : positivePnlVsHodl;
         Token1 feeBaseRedeemed = feeBase.proRataDown(redeemed, lpSharesBefore); // down
         fee = feeBaseRedeemed.mulDivDown(perfBps, BPS); // down
     }

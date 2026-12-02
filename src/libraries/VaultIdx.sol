@@ -55,7 +55,7 @@ library VaultIdx {
 
     /// @notice A rebalance's swap cost per share: ⌈cost · 2^128 / totalSupply⌉ (up: more cost, lower fee).
     ///         Reverts if totalSupply is 0.
-    function rebalanceCostPerShare(Token1 cost, Shares totalSupply) internal pure returns (GrowthX128) {
+    function rebalanceCostPerShareUp(Token1 cost, Shares totalSupply) internal pure returns (GrowthX128) {
         return GrowthX128Lib.perUnitUp(cost, totalSupply.raw());
     }
 }

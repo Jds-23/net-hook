@@ -67,14 +67,14 @@ contract ExitFeeTest is Test {
         uint128 benchmarkLiquidity = 2e12;
 
         MeterSnapshot memory justShort = _meter(MIN_HOLD - 1, true);
-        assertTrue(ExitFee.isShortHold(justShort));
+        assertTrue(ExitFee.isShortHold(justShort.holdSeconds, justShort.minHoldSeconds));
         _eq(
             ExitFee.pnlSinceEntry(accrued, benchmarkLiquidity, lpLiquidity, justShort),
             ExitFee.pnlShortHold(accrued, benchmarkLiquidity, lpLiquidity, justShort)
         );
 
         MeterSnapshot memory atMin = _meter(MIN_HOLD, true);
-        assertFalse(ExitFee.isShortHold(atMin));
+        assertFalse(ExitFee.isShortHold(atMin.holdSeconds, atMin.minHoldSeconds));
         _eq(
             ExitFee.pnlSinceEntry(accrued, benchmarkLiquidity, lpLiquidity, atMin),
             ExitFee.pnlWithExitStub(accrued, benchmarkLiquidity, lpLiquidity, atMin)
