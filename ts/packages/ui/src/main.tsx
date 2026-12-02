@@ -4,7 +4,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WagmiProvider } from 'wagmi'
 import { TooltipProvider } from '@/components/ui/tooltip.tsx'
-import { AccountProvider } from '@/lib/account.tsx'
+import { AccountProvider, CuratorProvider } from '@/lib/account.tsx'
 import { config } from '@/lib/wagmi.ts'
 import { routeTree } from './routeTree.gen.ts'
 import './index.css'
@@ -24,9 +24,11 @@ createRoot(document.getElementById('root')!).render(
     <WagmiProvider config={config}>
       <QueryClientProvider client={queryClient}>
         <AccountProvider>
-          <TooltipProvider delayDuration={200}>
-            <RouterProvider router={router} />
-          </TooltipProvider>
+          <CuratorProvider>
+            <TooltipProvider delayDuration={200}>
+              <RouterProvider router={router} />
+            </TooltipProvider>
+          </CuratorProvider>
         </AccountProvider>
       </QueryClientProvider>
     </WagmiProvider>

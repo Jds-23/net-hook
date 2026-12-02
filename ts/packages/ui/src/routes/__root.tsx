@@ -15,6 +15,13 @@ function Root() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: close the sheet on navigation
   useEffect(() => setOpen(false), [pathname])
 
+  if (pathname === '/')
+    return (
+      <div className="h-dvh overflow-y-auto bg-th_base-plane text-th_base">
+        <Outlet />
+      </div>
+    )
+
   return (
     <div className="grid h-dvh select-none grid-rows-[auto_1fr] overflow-hidden bg-th_base-plane text-th_base md:grid-cols-[240px_1fr] md:grid-rows-1">
       <div className="hidden md:contents">{sidebar}</div>

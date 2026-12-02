@@ -5,24 +5,27 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { chain, rpcUrl } from './wagmi.ts'
 import { ENTRY_POINT, KERNEL_ADDRESSES, KERNEL_VERSION, zerodevRpc } from './zerodev.ts'
 
-const KEY = 'net-hook:demo-key'
+/** localStorage key of the LP account. */
+export const LP_KEY = 'net-hook:demo-key'
+/** localStorage key of the curator (and trader) account. */
+export const CURATOR_KEY = 'net-hook:curator-key'
 
-/** Demo only: the account key lives in localStorage. */
-export function getOrCreatePrivateKey(): Hex {
+/** Demo only: the account key lives in localStorage under `storageKey`. */
+export function getOrCreatePrivateKey(storageKey = LP_KEY): Hex {
   try {
-    const stored = localStorage.getItem(KEY)
+    const stored = localStorage.getItem(storageKey)
     if (stored) return stored as Hex
   } catch {}
   const key = generatePrivateKey()
   try {
-    localStorage.setItem(KEY, key)
+    localStorage.setItem(storageKey, key)
   } catch {}
   return key
 }
 
-export function clearPrivateKey() {
+export function clearPrivateKey(storageKey = LP_KEY) {
   try {
-    localStorage.removeItem(KEY)
+    localStorage.removeItem(storageKey)
   } catch {}
 }
 
