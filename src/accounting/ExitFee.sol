@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import {Token1, SqrtPriceX96, Shares} from "../types/Units.sol";
+import {Token1, GrowthX128, SqrtPriceX96, Shares} from "../types/Units.sol";
 import {Accruals, Principal} from "./LpAccount.sol";
+import {NetMath} from "../libraries/NetMath.sol";
 
 // ====================================================================== exit-time inputs and outputs
 
@@ -42,22 +43,23 @@ struct Redemption {
     Shares totalSupply; // vault supply before the burn
 }
 
-/// @notice An exit fee and the two quantities it is the min of (before the carry and the fraction).
+/// @notice An exit fee and the two quantities it is the min of (whole account, before the fraction redeemed).
+/// @dev `excessOverBenchmark` holds E' = excess − hurdleCarry, the value the fee uses (and the vault's
+///      `ExitFee` event emits). The field keeps its phase-0 name because the struct is frozen; it is NOT the
+///      pre-carry `excessOverBenchmark(pnl)`.
 struct ExitQuote {
     Token1 fee; // PERF · min(E', H) · redeemed / lpSharesBefore, or 0
-    int256 excessOverBenchmark; // net_c − max(net_f, 0), whole account, before hurdleCarry (spec "excess")
+    int256 excessOverBenchmark; // E' = net_c − max(net_f, 0) − hurdleCarry, whole account (spec "E'")
     int256 pnlVsHodl; // H at the quote's price, whole account
 }
 
 /// @title ExitFee
 /// @notice The exit fee rule (spec §2.4–2.6) as pure functions of an account's accruals, the meter and a
 ///         valuation. Nothing here reads state, so one set of accruals can be priced at P̂ and at the live
-///         price (emergency exit) and compared.
+///         price (emergency exit) and compared. Names: glossary in docs/accountant-design.md.
 /// @dev Rounding: the fee rounds DOWN; LVR, stubs and the HODL basis round UP (LP-favouring); the LP's
 ///      value rounds DOWN.
 library ExitFee {
-    error NotImplemented();
-
     /// @dev H at or below hodlValue / H_DUST_DIVISOR pays no fee (spec §2.1 H_DUST = 1e-6 of deposits).
     uint256 internal constant H_DUST_DIVISOR = 1_000_000;
     uint256 internal constant BPS = 10_000;
@@ -80,12 +82,9 @@ library ExitFee {
         uint256 lpLiquidity,
         MeterSnapshot memory meter
     ) internal pure returns (PnlSinceEntry memory pnl) {
-        accrued;
-        benchmarkLiquidity;
-        lpLiquidity;
-        meter;
-        pnl;
-        revert NotImplemented();
+        return isShortHold(meter)
+            ? pnlShortHold(accrued, benchmarkLiquidity, lpLiquidity, meter)
+            : pnlWithExitStub(accrued, benchmarkLiquidity, lpLiquidity, meter);
     }
 
     /// @notice Short hold (spec §2.6): book the EXPECTED LVR at the EWMA rate instead of realised + stub.
@@ -101,12 +100,23 @@ library ExitFee {
         uint256 lpLiquidity,
         MeterSnapshot memory meter
     ) internal pure returns (PnlSinceEntry memory pnl) {
-        accrued;
-        benchmarkLiquidity;
-        lpLiquidity;
-        meter;
-        pnl;
-        revert NotImplemented();
+        pnl.vaultFees = accrued.vaultFees;
+        pnl.rebalanceCost = accrued.rebalanceCost;
+        pnl.benchmarkFees = accrued.benchmarkFees;
+
+        // Vault: L·seconds inside the range, plus the unbooked open span if the range is active now. The
+        // open span is an estimate, so cap the total at what the LP's part could have spent in the hold.
+        uint256 liquiditySeconds = accrued.vaultLiquiditySeconds;
+        if (meter.vaultRangeActive) {
+            uint256 openSpanSeconds = meter.secondsIntoWindow + meter.windowSeconds / 2; // τ + ⌊W/2⌋
+            liquiditySeconds = liquiditySeconds + lpLiquidity * openSpanSeconds;
+        }
+        uint256 maxLiquiditySeconds = lpLiquidity * meter.holdSeconds;
+        if (liquiditySeconds > maxLiquiditySeconds) liquiditySeconds = maxLiquiditySeconds;
+        pnl.vaultLvr = expectedLvrPerL(meter, 1).mulUp(liquiditySeconds); // up: more LVR, lower fee
+
+        // Benchmark: full range, so in range for the whole hold.
+        pnl.benchmarkLvr = expectedLvrPerL(meter, meter.holdSeconds).mulUp(benchmarkLiquidity); // up
     }
 
     /// @notice Hold ≥ MIN_HOLD: realised LVR plus the exit stub over the unbooked span W/2 + τ (spec §2.4).
@@ -119,63 +129,72 @@ library ExitFee {
         uint256 lpLiquidity,
         MeterSnapshot memory meter
     ) internal pure returns (PnlSinceEntry memory pnl) {
-        accrued;
-        benchmarkLiquidity;
-        lpLiquidity;
-        meter;
-        pnl;
-        revert NotImplemented();
+        pnl.vaultFees = accrued.vaultFees;
+        pnl.rebalanceCost = accrued.rebalanceCost;
+        pnl.benchmarkFees = accrued.benchmarkFees;
+
+        GrowthX128 stubPerL = GrowthX128.wrap(
+            NetMath.stubPerL(
+                meter.lastTick,
+                meter.lastMeanTickQ8,
+                meter.secondsIntoWindow,
+                meter.windowSeconds,
+                meter.lvrRateX32,
+                meter.sqrtPriceHat.raw()
+            )
+        );
+        // The vault books no LVR while the mean tick is outside its range; the benchmark never leaves its range.
+        Token1 vaultStub = meter.vaultRangeActive ? stubPerL.mulUp(lpLiquidity) : Token1.wrap(0); // up
+        pnl.vaultLvr = accrued.vaultLvr + vaultStub;
+        pnl.benchmarkLvr = accrued.benchmarkLvr + stubPerL.mulUp(benchmarkLiquidity); // up
+    }
+
+    /// @dev e(t): expected LVR per unit liquidity over `secondsHeld` at the meter's EWMA rate, priced at √P̂
+    ///      (NetMath.expectedPerL, X128, rounded up). Spec §2.6.
+    function expectedLvrPerL(MeterSnapshot memory meter, uint256 secondsHeld) private pure returns (GrowthX128) {
+        return GrowthX128.wrap(NetMath.expectedPerL(meter.lvrRateX32, secondsHeld, meter.sqrtPriceHat.raw()));
     }
 
     // ------------------------------------------------------------------ net, excess, H
 
     /// @notice net_c = vaultFees − vaultLvr − rebalanceCost (spec §2.5), token1, signed.
     function netVault(PnlSinceEntry memory pnl) internal pure returns (int256) {
-        pnl;
-        revert NotImplemented();
+        return pnl.vaultFees.signedSub(pnl.vaultLvr) - pnl.rebalanceCost.toInt256();
     }
 
     /// @notice net_f = benchmarkFees − benchmarkLvr (spec §2.5), token1, signed.
     function netBenchmark(PnlSinceEntry memory pnl) internal pure returns (int256) {
-        pnl;
-        revert NotImplemented();
+        return pnl.benchmarkFees.signedSub(pnl.benchmarkLvr);
     }
 
     /// @notice excess = net_c − max(net_f, 0): the vault's P&L over the benchmark hurdle (doing nothing
     ///         never beats it). Spec §2.5 "excess".
     function excessOverBenchmark(PnlSinceEntry memory pnl) internal pure returns (int256) {
-        pnl;
-        revert NotImplemented();
+        int256 hurdle = netBenchmark(pnl);
+        if (hurdle < 0) hurdle = 0; // max(net_f, 0): a losing benchmark sets no hurdle
+        return netVault(pnl) - hurdle;
     }
 
     /// @notice E' = excess − hurdleCarry: the excess over the current hurdle AND the hurdles crystallised
-    ///         at earlier top-ups. The fee base. Spec §2.5 "E'".
+    ///         at earlier top-ups. The fee base, and what `quote` reports. Spec §2.5 "E'".
     function excessOverHurdle(PnlSinceEntry memory pnl, Token1 hurdleCarry) internal pure returns (int256) {
-        pnl;
-        hurdleCarry;
-        revert NotImplemented();
+        return excessOverBenchmark(pnl) - hurdleCarry.toInt256();
     }
 
     /// @notice HODL value of the principal at `sqrtPrice`: ⌈amount0 · P⌉ + amount1. Rounded up (a higher
     ///         basis lowers H: LP-favouring).
     function hodlValueUp(Principal memory principal, SqrtPriceX96 sqrtPrice) internal pure returns (Token1) {
-        principal;
-        sqrtPrice;
-        revert NotImplemented();
+        return sqrtPrice.valueToken0Up(principal.token0) + Token1.wrap(principal.token1);
     }
 
     /// @notice The LP's part of the vault at a valuation: ⌊vaultValue · lpSharesBefore / totalSupply⌋.
     function lpValueDown(Valuation memory at, Redemption memory redemption) internal pure returns (Token1) {
-        at;
-        redemption;
-        revert NotImplemented();
+        return at.vaultValue.proRataDown(redemption.lpSharesBefore, redemption.totalSupply);
     }
 
     /// @notice H = lpValue − hodlValue: P&L vs HODL for the whole account (spec §2.5), signed.
     function pnlVsHodl(Token1 lpValue, Token1 hodlValue) internal pure returns (int256) {
-        lpValue;
-        hodlValue;
-        revert NotImplemented();
+        return lpValue.signedSub(hodlValue);
     }
 
     // ------------------------------------------------------------------ the fee
@@ -193,21 +212,23 @@ library ExitFee {
         Shares redeemed,
         Shares lpSharesBefore
     ) internal pure returns (Token1 fee) {
-        excessOverHurdle_;
-        pnlVsHodl_;
-        dust;
-        perfBps;
-        redeemed;
-        lpSharesBefore;
-        fee;
-        revert NotImplemented();
+        if (excessOverHurdle_ <= 0 || pnlVsHodl_ <= 0) return Token1.wrap(0);
+        // Both are positive here, so the casts to uint256 are exact.
+        Token1 excess = Token1.wrap(uint256(excessOverHurdle_));
+        Token1 hodlPnl = Token1.wrap(uint256(pnlVsHodl_));
+        if (hodlPnl <= dust) return Token1.wrap(0);
+        Token1 feeBase = excess < hodlPnl ? excess : hodlPnl; // min(E', H), whole account
+        Token1 feeBaseRedeemed = feeBase.proRataDown(redeemed, lpSharesBefore); // down
+        fee = feeBaseRedeemed.mulDivDown(perfBps, BPS); // down
     }
 
     /// @notice The exit fee at one valuation. Replaces the old `_exitFeeAt`:
     ///             hodlValue = hodlValueUp(principal, at.sqrtPrice)
     ///             H         = lpValueDown(at, redemption) − hodlValue
-    ///             fee       = performanceFee(excessOverHurdle(pnl, hurdleCarry), H, hodlValue / 1e6, ...)
-    ///         Returns the fee with `excessOverBenchmark(pnl)` (pre-carry, as the `ExitFee` event emits) and H.
+    ///             E'        = excessOverHurdle(pnl, hurdleCarry)
+    ///             fee       = performanceFee(E', H, ⌊hodlValue / 1e6⌋, ...)
+    ///         Returns the fee with E' (after the carry: the value the fee uses, and what the vault's
+    ///         `ExitFee` event emits) in `excessOverBenchmark`, and H.
     function quote(
         PnlSinceEntry memory pnl,
         Token1 hurdleCarry,
@@ -216,22 +237,19 @@ library ExitFee {
         Redemption memory redemption,
         uint16 perfBps
     ) internal pure returns (ExitQuote memory q) {
-        pnl;
-        hurdleCarry;
-        principal;
-        at;
-        redemption;
-        perfBps;
-        q;
-        revert NotImplemented();
+        Token1 hodlValue = hodlValueUp(principal, at.sqrtPrice);
+        Token1 dust = Token1.wrap(hodlValue.raw() / H_DUST_DIVISOR); // ⌊hodlValue / 1e6⌋
+        q.pnlVsHodl = pnlVsHodl(lpValueDown(at, redemption), hodlValue);
+        q.excessOverBenchmark = excessOverHurdle(pnl, hurdleCarry); // E'
+        q.fee = performanceFee(
+            q.excessOverBenchmark, q.pnlVsHodl, dust, perfBps, redemption.redeemed, redemption.lpSharesBefore
+        );
     }
 
     /// @notice The quote with the larger fee; `a` on a tie. The emergency exit charges
     ///         higherFee(quote at P̂, quote at live price), so it is never cheaper than the guarded exit and
     ///         equals it at p = P̂.
     function higherFee(ExitQuote memory a, ExitQuote memory b) internal pure returns (ExitQuote memory) {
-        a;
-        b;
-        revert NotImplemented();
+        return b.fee > a.fee ? b : a;
     }
 }
