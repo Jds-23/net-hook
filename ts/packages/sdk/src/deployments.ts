@@ -26,19 +26,18 @@ export const deployments = {
   [unichainSepolia.id]: {
     chainId: unichainSepolia.id,
     poolManager: '0x00B036B58a818B1BC34d502D3fE730Db729e62AC',
-    hook: '0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80',
-    vault: '0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e',
-    accountant: '0xFa77CD3f5077F9836C6fd3159B277eeb61166B3C',
+    hook: '0xD1B868F1B6e08617712e0E9679b57D7b97B81f80',
+    vault: '0x9dea821952c621DA225D33400345f72110c4671e',
+    accountant: '0x476667BB292c74D44Ecc6A66E57A496fD9D91c80',
     token0: '0x12546E8fAc640881f5E1bA783Dc0f46b69541D76',
     token1: '0xFaAfD49aDE444981A23052b428e14fFe3e986328',
-    poolId: '0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30',
+    poolId: '0x3981b8bf2934f6608a43df63d68d3f2c0db696044f45c364011d89096ee9edf7',
     fee: 500,
     tickSpacing: 10,
     swapRouter: '0x7d7AC71d302c291C1b9c64f6156Ef87560911375',
     quoter: '0x56dcd40a3f2d466f48e7f48bdbe5cc9b92ae4472',
     stateView: '0xc199f1072a74d4e905aba1a84d9a45e2546b6222',
-    // Lower bound (chain head when the #18 batches were built); set to the batch B block after the broadcast.
-    deployBlock: 68946994n,
+    deployBlock: 69364106n,
   },
 } as const satisfies Record<number, Deployment>
 
@@ -47,6 +46,14 @@ export const deployments = {
  * permission bits and ABIs (per-position accounts, `ExitFeeCharged`); the SDK ABIs do not match them.
  */
 export const superseded = [
+  {
+    date: '2026-11-28',
+    hook: '0x0220956e1ef24B75d55d7f29Ab37E0fd1d0d9F80',
+    vault: '0x6E2B0fEDf1e6dEfBe3A5d9eF170819dc71221f4e',
+    poolId: '0xec27831776b82010fc15d64e2f24341ddf6afdaa1b47b8a0d27386f336014e30',
+    deployBlock: 68946994n,
+    reason: 'time parameters were constants; new hook takes them and an admin for setFeeWindow in its constructor',
+  },
   {
     date: '2026-11-23',
     hook: '0x196cC4B275F7D9778C504C5c815C1Da3aC231F81',
