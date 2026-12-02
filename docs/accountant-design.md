@@ -15,7 +15,7 @@ src/types/Units.sol              Token1, GrowthX128, SqrtPriceX96, Shares + oper
 src/libraries/VaultIdx.sol       VaultIndices (NetVault's per-share indices) + their update rule
 src/accounting/LpAccount.sol     account structs + named steps on one account (storage)
 src/accounting/ExitFee.sol       exit-time structs + the fee rule (pure)
-src/interfaces/INetAccountant.sol  external ABI + INetVaultState (vault getters the accountant reads)
+src/interfaces/INetAccountant.sol  external ABI (reads the vault through INetVault, docs/vault-design.md)
 src/NetAccountant.sol            storage, onlyVault, vault hooks, views, reads of vault and hook
 ```
 
