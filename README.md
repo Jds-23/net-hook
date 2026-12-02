@@ -11,12 +11,34 @@ Built at the Atrium Hookathon.
 | Contract | Address |
 |---|---|
 | NetHook (meter) | [`0xD1B868F1B6e08617712e0E9679b57D7b97B81f80`](https://sepolia.uniscan.xyz/address/0xD1B868F1B6e08617712e0E9679b57D7b97B81f80) |
-| NetVault (±2000 ticks, 20% performance fee) | [`0x9dea821952c621DA225D33400345f72110c4671e`](https://sepolia.uniscan.xyz/address/0x9dea821952c621DA225D33400345f72110c4671e) |
-| NetAccountant (created by the vault) | [`0x476667BB292c74D44Ecc6A66E57A496fD9D91c80`](https://sepolia.uniscan.xyz/address/0x476667BB292c74D44Ecc6A66E57A496fD9D91c80) |
+| NetVault (±2000 ticks, 20% performance fee; clone) | [`0x9FF5Fa4DD2eFd4caf55f857D4d02b77ade013934`](https://sepolia.uniscan.xyz/address/0x9FF5Fa4DD2eFd4caf55f857D4d02b77ade013934) |
+| NetAccountant (clone created by the vault) | [`0xeDB2EDE5008A7Aa5Bc3b97ed802e3a9f31DE9D7A`](https://sepolia.uniscan.xyz/address/0xeDB2EDE5008A7Aa5Bc3b97ed802e3a9f31DE9D7A) |
+| NetVaultFactory | [`0x383A1DB80B88b5C2E70E011B47536de0fEe2630F`](https://sepolia.uniscan.xyz/address/0x383A1DB80B88b5C2E70E011B47536de0fEe2630F) |
+| NetVault impl | [`0xc603879721A78d3E2A9820bF605f440201792b61`](https://sepolia.uniscan.xyz/address/0xc603879721A78d3E2A9820bF605f440201792b61) |
+| NetAccountant impl | [`0xcfE26b20271eba7a5E82e54B15e6294a3977cD43`](https://sepolia.uniscan.xyz/address/0xcfE26b20271eba7a5E82e54B15e6294a3977cD43) |
 | token0 NTB (mock) | [`0x12546E8fAc640881f5E1bA783Dc0f46b69541D76`](https://sepolia.uniscan.xyz/address/0x12546E8fAc640881f5E1bA783Dc0f46b69541D76) |
 | token1 NTA (mock) | [`0xFaAfD49aDE444981A23052b428e14fFe3e986328`](https://sepolia.uniscan.xyz/address/0xFaAfD49aDE444981A23052b428e14fFe3e986328) |
 
-Pool: 5 bp, tick spacing 10, id `0x3981b8bf2934f6608a43df63d68d3f2c0db696044f45c364011d89096ee9edf7`.
+Pool: 5 bp, tick spacing 10, id `0x3981b8bf2934f6608a43df63d68d3f2c0db696044f45c364011d89096ee9edf7`. The vault side was redeployed on 2026-12-02 through `NetVaultFactory` (Solady clones) onto the same hook and pool: batch B [`0x912599…90c3`](https://sepolia.uniscan.xyz/tx/0x9125991640ad4ec687c5590cb6305355bd257a9a7b1db900595eb6433e4890c3), block 69379635. The previous vault `0x9dea821952c621DA225D33400345f72110c4671e` is listed in the SDK's `superseded`.
+
+### Demo deployment (30/30/60)
+
+NetHook with W 30 s on both fee tiers and a 60 s minimum hold, for short live demos. Batch B [`0xb8b4d4…1c7f`](https://sepolia.uniscan.xyz/tx/0xb8b4d44fdfab4b1f064a8db22f700b02a035b14047c495e8728baefad0091c7f), block 69379707.
+
+| Contract | Address |
+|---|---|
+| NetHook (30/30/60) | [`0xfAbB22D16e426bD5eD882f9eFA9F00EF15a29f80`](https://sepolia.uniscan.xyz/address/0xfAbB22D16e426bD5eD882f9eFA9F00EF15a29f80) |
+| NetVault (clone) | [`0x2A2f09B4018770D9f70f8F8a9CEeE4595118aCE0`](https://sepolia.uniscan.xyz/address/0x2A2f09B4018770D9f70f8F8a9CEeE4595118aCE0) |
+| NetAccountant (clone) | [`0x0AceA1EA701C8A5eC29EF6Da820E8CD8E97eDf29`](https://sepolia.uniscan.xyz/address/0x0AceA1EA701C8A5eC29EF6Da820E8CD8E97eDf29) |
+| NetVaultFactory | [`0x0A97FfFd978478af76CcE3Ecd512653101AC047b`](https://sepolia.uniscan.xyz/address/0x0A97FfFd978478af76CcE3Ecd512653101AC047b) |
+| NetVault impl | [`0xc0F9438Aac85Ea38EE2C888f563d5B20659c1c23`](https://sepolia.uniscan.xyz/address/0xc0F9438Aac85Ea38EE2C888f563d5B20659c1c23) |
+| NetAccountant impl | [`0xCbE52D02576f3695b3677F7A13E3d0Fa57633cD2`](https://sepolia.uniscan.xyz/address/0xCbE52D02576f3695b3677F7A13E3d0Fa57633cD2) |
+| token0 | [`0x7303555587a25D57B565249943D13A2804Ae40FA`](https://sepolia.uniscan.xyz/address/0x7303555587a25D57B565249943D13A2804Ae40FA) |
+| token1 | [`0xd44a725C2Ea88c42Cbcf7f83ACf20B8Ac61F3E18`](https://sepolia.uniscan.xyz/address/0xd44a725C2Ea88c42Cbcf7f83ACf20B8Ac61F3E18) |
+| PoolModifyLiquidityTest | [`0xFe49fdA2164B9715a79c2313502c328630cE1f17`](https://sepolia.uniscan.xyz/address/0xFe49fdA2164B9715a79c2313502c328630cE1f17) |
+| PoolSwapTest | [`0xc222F72a2B318C668eCb00B194bF2D2d9FEb95B3`](https://sepolia.uniscan.xyz/address/0xc222F72a2B318C668eCb00B194bF2D2d9FEb95B3) |
+
+Pool id `0x1c5b83e03e0a909ef3dc683c37f55c9c8a36d4423aa55a050948450b5dd55b3d`.
 
 ## Problem
 
@@ -88,7 +110,7 @@ The hook has no return-delta permission. Every callback returns a zero delta.
 
 ## Built with Unichain
 
-- Every contract is deployed on Unichain Sepolia through a CREATE2 factory, from an EOA delegated with EIP-7702 to a batch executor ([`script/Deploy7702.s.sol`](script/Deploy7702.s.sol)). Deploy batch A: [`0x7179bf…e81e`](https://sepolia.uniscan.xyz/tx/0x7179bf556759aca62baad01fa7e65fddc216c1512ff9e411e3ef0084acc1e81e). Batch B: [`0x4e9a13…676f`](https://sepolia.uniscan.xyz/tx/0x4e9a1393c408d7314d93b4ffe91e829676468e57ad2eb7a66beb02d802ea676f).
+- Every contract is deployed on Unichain Sepolia through a CREATE2 factory, from an EOA delegated with EIP-7702 to a batch executor ([`script/Deploy7702.s.sol`](script/Deploy7702.s.sol)). Deploy batch A: [`0x7179bf…e81e`](https://sepolia.uniscan.xyz/tx/0x7179bf556759aca62baad01fa7e65fddc216c1512ff9e411e3ef0084acc1e81e). Batch B: [`0x4e9a13…676f`](https://sepolia.uniscan.xyz/tx/0x4e9a1393c408d7314d93b4ffe91e829676468e57ad2eb7a66beb02d802ea676f). Vault-side redeploy via `NetVaultFactory` (2026-12-02): [`0x912599…90c3`](https://sepolia.uniscan.xyz/tx/0x9125991640ad4ec687c5590cb6305355bd257a9a7b1db900595eb6433e4890c3). `script/deploy7702.sh` redeploys only the vault side onto a live pool when `HOOK`, `TOKEN0`, `TOKEN1`, `LP_ROUTER` and `SWAP_ROUTER` are all set; the pool is not re-initialised.
 - The meter is designed for 1 s blocks. The spec's accuracy and attack numbers use Unichain's block time, and the first-touch-per-block design keeps the cost per block at one storage write.
 - The UI sends gas-sponsored userOps on Unichain Sepolia. First run from the UI:
 
@@ -101,7 +123,7 @@ The hook has no return-delta permission. Every callback returns a zero delta.
 
 ## Tests and gas
 
-`forge test` runs 80 tests in 8 suites, all passing.
+`forge test` runs 97 tests in 9 suites, all passing.
 
 - The whole meter is fuzzed against a per-second integration of the price path ([`test/NetHook.t.sol`](test/NetHook.t.sol)).
 - `LvrMath` and the exit stub are checked against 80-digit Python Decimal oracles through `ffi` ([`script/ref/`](script/ref/)).

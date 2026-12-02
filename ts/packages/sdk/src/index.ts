@@ -16,5 +16,5 @@ export {
 } from './deployments.ts'
 export { vaultErrorMessage } from './errors.ts'
 export * from './format.ts'
-export { netAccountantAbi, netHookAbi, netVaultAbi } from './generated.ts'
+export { netAccountantAbi, netHookAbi, netVaultAbi, netVaultFactoryAbi } from './generated.ts'
 export * from './tickMath.ts'
