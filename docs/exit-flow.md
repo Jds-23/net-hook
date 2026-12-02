@@ -13,8 +13,8 @@ flowchart TD
     CB["unlockCallback"] --> S["_sync<br/>poke modifyLiquidity(0) → hook _touch meters the block<br/>take fees to idle, accrue idx"]
     S -->|WITHDRAW| GW["_withdraw<br/>_requireShares → sharesBefore<br/>√P̂, V(P̂), _requireNoDrift(√P̂)"]
     S -->|EMERGENCY| GE["_emergencyWithdraw<br/>_requireShares → sharesBefore<br/>√P̂, V(P̂), live √p from getSlot0, V(p)"]
-    GW -->|"accountant.onWithdraw(lp, shares, sharesBefore, √P̂, V(P̂))"| F["(fee, excess, hodlPnl)"]
-    GE -->|"accountant.onEmergencyWithdraw(…, √P̂, V(P̂), √p, V(p))"| F
+    GW -->|"accountant.onWithdraw(lp, redeemed, sharesBefore, atHat)"| F["ExitQuote {fee, excessOverHurdle, pnlVsHodl}"]
+    GE -->|"accountant.onEmergencyWithdraw(…, atHat, atLive)"| F
     F --> X["_settleExit"]
     X --> R["_redeem: pro-rata idle + modifyLiquidity(−lRem), take"]
     R --> B["_burn shares"]
@@ -34,18 +34,21 @@ flowchart TD
 flowchart TD
     OW["onWithdraw"] --> C
     OE["onEmergencyWithdraw"] --> C
-    C["_checkpointForExit(lp, sharesBefore)<br/>_checkpoint at idx and Φ_G, _ctx, _totals once"]
-    C -->|guarded| F1["_exitFeeAt(√P̂, V(P̂))"]
-    C -->|emergency| F2["_exitFeeAt(√P̂, V(P̂)) and _exitFeeAt(√p, V(p))<br/>same totals, keep the larger fee"]
-    F1 --> K["_closeOrShrinkAccount<br/>all shares: delete; else _scale to the rest"]
+    C["_exitBooking(account, redeemed, sharesBefore)<br/>vault + benchmark indices, accruedSince, ExitFee.pnlSinceEntry once"]
+    C -->|guarded| F1["ExitFee.quote(…, atHat)"]
+    C -->|emergency| F2["ExitFee.higherFee(quote(…, atHat), quote(…, atLive))<br/>same P&L, keep the larger fee"]
+    F1 --> K["_closeOrKeepRest<br/>all shares: account.close(); else account.keepFraction(rest)"]
     F2 --> K
-    K --> RET["return (fee, excess, hodlPnl)"]
+    K --> RET["return ExitQuote"]
 ```
 
-- `_totals` (fees, LVR, benchmark and costs since the checkpoint) does not depend on the exit price, so one
-  read serves both fee evaluations.
-- `_exitFeeAt` takes the price for the HODL basis and the vault value: excess E' after the hurdle, H =
-  the LP's share of V minus its deposit valued at that price, and `NetMath.perfFee` rounds down.
+- The P&L since entry (`pnlSinceEntry`: fees, LVR, benchmark and costs) does not depend on the exit price,
+  so one booking serves both quotes.
+- `ExitFee.quote` takes a `Valuation` (the price for the HODL basis and the vault value at it): E' =
+  excess over the hurdle minus the carry, H = the LP's share of V minus its principal valued at that price,
+  and `ExitFee.performanceFee` rounds down.
 - On a tie or when the live fee is lower, the emergency exit charges the fee at P̂, so at p = P̂ it equals
-  `withdraw`. `ExitFee` emits the excess and H of the fee it charged.
-- `previewExitFee` runs the same `_totals` + `_exitFeeAt` at P̂ without writing.
+  `withdraw`. `ExitFee` emits E' (`excessOverHurdle`) and H of the quote it charged.
+- `previewExitFee` runs the same booking (with the indices a sync now would book) and `quote` at P̂ without
+  writing.
+- Step names and signatures: `docs/accountant-design.md`.
