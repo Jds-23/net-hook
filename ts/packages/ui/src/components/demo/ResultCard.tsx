@@ -105,7 +105,7 @@ const CH = 220
 const BASE = CH - 36
 
 /** Fees against LVR, for the vault and for the full-range benchmark. */
-function FeesVsLvr({ p }: { p: Preview }) {
+function FeesVsLvr({ p, className }: { p: Preview; className?: string }) {
   const hatch = `lvr${useId().replace(/[^\w-]/g, '')}`
   const groups = [
     { label: 'Vault', fees: p.vaultFees, lvr: p.vaultLvr },
@@ -116,11 +116,15 @@ function FeesVsLvr({ p }: { p: Preview }) {
   const bw = 64
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className={cn('flex flex-col gap-2', className && 'h-full min-h-0', className)}>
       <h2 className="font-display font-bold text-lg uppercase tracking-[0.04em]">Fees vs LVR</h2>
       <svg
         viewBox={`0 0 ${CW} ${CH}`}
-        className="w-full max-w-[560px] border-2 border-ir_ink bg-ir_panel"
+        preserveAspectRatio="xMidYMid meet"
+        className={cn(
+          'w-full max-w-[560px] border-2 border-ir_ink bg-ir_panel',
+          className && 'min-h-0 max-w-none flex-1',
+        )}
         role="img"
       >
         <title>Fees earned against LVR, vault and full-range benchmark</title>

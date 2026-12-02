@@ -1,6 +1,7 @@
 import { demoDeployment } from '@net-hook/sdk'
 import { useId } from 'react'
 import type { DemoFlow } from '@/lib/demoFlow.ts'
+import { cn } from '@/lib/utils.ts'
 
 const W = 720
 const H = 260
@@ -9,7 +10,7 @@ const PAD = { l: 52, r: 16, t: 16, b: 28 }
 type Point = { ts: number; tick: number }
 
 /** Pool tick over chain time, with the vault's range as a hatched band that narrows at the rebalance. */
-export function TickChart({ flow }: { flow: DemoFlow }) {
+export function TickChart({ flow, className }: { flow: DemoFlow; className?: string }) {
   const hatch = `hatch${useId().replace(/[^\w-]/g, '')}`
   const points = tickPoints(flow)
   const d = demoDeployment
@@ -32,7 +33,12 @@ export function TickChart({ flow }: { flow: DemoFlow }) {
   const gridTicks = [d.range[0], d.rebalanceRange[0], 0, d.rebalanceRange[1], d.range[1]]
 
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="w-full border-2 border-ir_ink bg-ir_panel" role="img">
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      preserveAspectRatio="xMidYMid meet"
+      className={cn('w-full border-2 border-ir_ink bg-ir_panel', className)}
+      role="img"
+    >
       <title>Pool tick over time with the vault range</title>
       <defs>
         <pattern id={hatch} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
