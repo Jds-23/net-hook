@@ -209,11 +209,13 @@ contract Deploy7702 is Script {
     }
 
     /// @dev Registered add then full remove in one tx: the meter must register and deregister the range.
+    ///      The range is counted against the EOA, which first approves the LP router as its registrar.
     function _smoke(Plan memory p) internal pure returns (BatchExecutor.Call[] memory c) {
-        c = new BatchExecutor.Call[](2);
+        c = new BatchExecutor.Call[](3);
+        c[0] = _call(p.hook, abi.encodeCall(NetHook.setRegistrar, (p.lpRouter, true)));
         bytes32 salt = bytes32(uint256(0x5307e));
         string memory sig = "modifyLiquidity((address,address,uint24,int24,address),(int24,int24,int256,bytes32),bytes)";
-        c[0] = _call(
+        c[1] = _call(
             p.lpRouter,
             abi.encodeWithSignature(
                 sig,
@@ -222,7 +224,7 @@ contract Deploy7702 is Script {
                 abi.encodePacked(bytes1(0x01), abi.encode(p.eoa))
             )
         );
-        c[1] = _call(
+        c[2] = _call(
             p.lpRouter,
             abi.encodeWithSignature(
                 sig,

@@ -13,6 +13,8 @@ import {PoolId, PoolIdLibrary} from "v4-core/src/types/PoolId.sol";
 import {ModifyLiquidityParams} from "v4-core/src/types/PoolOperation.sol";
 import {BalanceDelta, toBalanceDelta} from "v4-core/src/types/BalanceDelta.sol";
 import {CurrencyLibrary, Currency} from "v4-core/src/types/Currency.sol";
+import {PoolModifyLiquidityTest} from "v4-core/src/test/PoolModifyLiquidityTest.sol";
+import {MockERC20} from "solmate/src/test/utils/mocks/MockERC20.sol";
 
 import {NetHook} from "../src/NetHook.sol";
 import {LvrMath} from "../src/libraries/LvrMath.sol";
@@ -63,6 +65,16 @@ contract NetHookTest is Test, Deployers {
 
         segStart.push((t0 / W) * W);
         segTick.push(initTick);
+
+        _approveRouter(CURATOR);
+        _approveRouter(address(0xCAFE));
+        _approveRouter(address(0xBEEF));
+    }
+
+    /// @dev Let `cur` be named as registrant on positions owned by the test router.
+    function _approveRouter(address cur) internal {
+        vm.prank(cur);
+        hook.setRegistrar(address(modifyLiquidityRouter), true);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -458,6 +470,41 @@ contract NetHookTest is Test, Deployers {
         assertEq(hook.rangesOf(id, cur), 4);
     }
 
+    /// @dev Naming another address as registrant must not spend its slots without its consent: otherwise a
+    ///      griefer fills a position owner's (e.g. a NetVault's) cap and its own registrations are skipped.
+    function test_rangeCap_namedRegistrantCannotBeSpoofed() public {
+        PoolModifyLiquidityTest victim = new PoolModifyLiquidityTest(manager);
+        MockERC20(Currency.unwrap(currency0)).approve(address(victim), type(uint256).max);
+        MockERC20(Currency.unwrap(currency1)).approve(address(victim), type(uint256).max);
+        for (uint256 i; i < 4; i++) {
+            int24 lo = int24(int256(i)) * 300 - 3000;
+            _addFor(address(victim), lo, lo + 400, bytes32(i + 300), 1e18);
+            assertFalse(hook.registered(id, _pkFor(lo, lo + 400, bytes32(i + 300))), "unapproved name ignored");
+        }
+        assertEq(hook.rangesOf(id, address(victim)), 0);
+        victim.modifyLiquidity(
+            key, ModifyLiquidityParams({tickLower: 3000, tickUpper: 3400, liquidityDelta: 1e18, salt: 0}), hex"01"
+        );
+        assertTrue(hook.registered(id, Position.calculatePositionKey(address(victim), 3000, 3400, 0)));
+    }
+
+    /// @dev A registrant that approved the position owner as its registrar gets the range counted to it.
+    function test_rangeCap_approvedRegistrar() public {
+        address cur = address(0xD00D);
+        vm.expectEmit(true, true, false, true, address(hook));
+        emit NetHook.RegistrarSet(cur, address(modifyLiquidityRouter), true);
+        vm.prank(cur);
+        hook.setRegistrar(address(modifyLiquidityRouter), true);
+        assertTrue(hook.isRegistrar(cur, address(modifyLiquidityRouter)));
+        _addFor(cur, 3000, 3400, bytes32(uint256(400)), 1e18);
+        assertEq(hook.registrant(id, _pkFor(3000, 3400, bytes32(uint256(400)))), cur);
+        vm.prank(cur);
+        hook.setRegistrar(address(modifyLiquidityRouter), false);
+        _addFor(cur, 3600, 4000, bytes32(uint256(401)), 1e18);
+        assertFalse(hook.registered(id, _pkFor(3600, 4000, bytes32(uint256(401)))));
+        assertEq(hook.rangesOf(id, cur), 1);
+    }
+
     /// @dev Meter-only registrations count against the position owner.
     function test_rangeCap_meterOnlyCountsOwner() public {
         // setUp registered one meter-only range for the router.
@@ -484,6 +531,7 @@ contract NetHookTest is Test, Deployers {
         uint256 n;
         for (int24 lo = -500; lo <= 300; lo += 10) {
             address cur = address(uint160(0x10000 + uint256(n / 4)));
+            if (n % 4 == 0) _approveRouter(cur);
             _addFor(cur, lo, lo + 200, bytes32(n + 1000), 1e15);
             n++;
         }
