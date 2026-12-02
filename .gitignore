@@ -3,6 +3,8 @@ cache/
 broadcast/
 .env*
 !.env.example
+.secrets.env
+*.local
 __pycache__/
 vo/
 .claude/worktrees/

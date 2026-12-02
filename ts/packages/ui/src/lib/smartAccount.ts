@@ -31,7 +31,6 @@ export function clearPrivateKey(storageKey = LP_KEY) {
 
 /** The EOA of `privateKey`, delegated to Kernel v3.3 via EIP-7702, with ZeroDev bundler and paymaster. */
 export async function createSmartAccountClient(privateKey: Hex) {
-  const rpc = zerodevRpc(chain.id)
   const publicClient = createPublicClient({ chain, transport: http(rpcUrl) })
   const account = await create7702KernelAccount(publicClient, {
     signer: privateKeyToAccount(privateKey),
@@ -39,6 +38,7 @@ export async function createSmartAccountClient(privateKey: Hex) {
     kernelVersion: KERNEL_VERSION,
     accountImplementationAddress: KERNEL_ADDRESSES.accountImplementationAddress,
   })
+  const rpc = zerodevRpc(chain.id, account.address)
   return create7702KernelAccountClient({
     account,
     chain,

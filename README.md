@@ -160,13 +160,16 @@ pnpm install
 pnpm test                 # vitest against an anvil fork of Unichain Sepolia
 pnpm net status           # read the live vault
 cp packages/ui/.env.example packages/ui/.env
+echo 'VITE_ZERODEV_PROJECT_ID=your-id' > packages/ui/.env.development.local
 pnpm ui
 ```
 
-| `.env` key | Required | Notes |
+| Key | File | Notes |
 |---|---|---|
-| `VITE_ZERODEV_PROJECT_ID` | yes | ZeroDev project with Unichain Sepolia (1301) and a gas sponsorship policy |
-| `VITE_RPC_URL` | no | Defaults to `https://sepolia.unichain.org` |
+| `VITE_RPC_URL` | `.env` | Optional. Defaults to `https://sepolia.unichain.org` |
+| `VITE_ZERODEV_PROJECT_ID` | `.env.development.local` | Dev only. ZeroDev project with Unichain Sepolia (1301) and a gas sponsorship policy |
+
+Hosted demo: `https://net-hook-demo.<subdomain>.workers.dev`. A Cloudflare Worker serves the UI and proxies ZeroDev, so no project ID ships in the JS, and `vite build` fails if `VITE_ZERODEV_PROJECT_ID` is set. To deploy, from `ts/packages/ui` write `ZERODEV_PROJECT_IDS=id1,id2` to `.secrets.env` (gitignored) and run `cf deploy --secrets-file .secrets.env`. Each project needs a gas policy for Unichain Sepolia (1301). See [ts/README.md](ts/README.md#hosted-demo--deploy).
 
 The UI generates a demo key and keeps it in `localStorage`. Use it on testnet only.
 
