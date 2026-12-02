@@ -256,14 +256,15 @@ contract NetAccountantTest is Test, Deployers {
         NetAccountant acc = vault.accountant();
         uint160 s = _sHat();
         uint256 sh = vault.balanceOf(ALICE);
-        NetAccountant.Prices memory px = NetAccountant.Prices(s, 1, 0, 0);
         address[3] memory callers = [ALICE, CURATOR, address(this)];
         for (uint256 i; i < callers.length; i++) {
             vm.startPrank(callers[i]);
             vm.expectRevert(NetAccountant.NotVault.selector);
             acc.onDeposit(ALICE, 1e18, 1e18, s, 0);
             vm.expectRevert(NetAccountant.NotVault.selector);
-            acc.onWithdraw(ALICE, 1, sh, px);
+            acc.onWithdraw(ALICE, 1, sh, s, 1);
+            vm.expectRevert(NetAccountant.NotVault.selector);
+            acc.onEmergencyWithdraw(ALICE, 1, sh, s, 1, s, 1);
             vm.stopPrank();
         }
         assertEq(acc.getLp(ALICE).lF, rec[1], "account untouched");

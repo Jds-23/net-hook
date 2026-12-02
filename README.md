@@ -49,7 +49,7 @@ flowchart LR
     LP[LP] -->|deposit / withdraw| V[NetVault]
     CU[Curator] -->|rebalance| V
     V -->|unlock, modifyLiquidity| PM
-    V -->|onDeposit / onWithdraw| A[NetAccountant]
+    V -->|onDeposit / onWithdraw / onEmergencyWithdraw| A[NetAccountant]
     A -->|lvrGrowthInside, phiGNow| H
     A -->|feeGrowthInside| PM
     A -->|exit fee| V
@@ -60,6 +60,8 @@ flowchart LR
 2. Time is split into windows: 600 s for pools up to 5 bp, 3600 s up to 30 bp. When a window ends, the hook books the LVR of the move from the previous window's mean price to this one's. It attributes the LVR to the range that held the previous mean, the same way v4 tracks `feeGrowthInside`.
 3. LVR increments are squares, so a curator can't push the meter below the true value. The spec compares this estimator with a realised-variance one, which a curator could push negative (`docs/net-v2-spec.md` §0).
 4. On withdraw, the accountant reads fees from v4, LVR from the hook and the benchmark Φ_G, then charges `fee` above. The vault pays it to the curator out of the withdrawn tokens.
+
+The exit path, guarded and emergency, step by step: [`docs/exit-flow.md`](docs/exit-flow.md).
 
 Hook callbacks (`getHookPermissions`, [`src/NetHook.sol#L126`](src/NetHook.sol#L126)):
 
@@ -80,8 +82,8 @@ The hook has no return-delta permission. Every callback returns a zero delta.
 - Per-range LVR stored as outside values on ticks, crossed like v4 crosses fee growth: [`_crossRegistered` L343](src/NetHook.sol#L343), [`lvrGrowthInside` L452](src/NetHook.sol#L452).
 - Full-range benchmark Φ_G built from `getFeeGrowthGlobals`: [`_accrueFees` L314](src/NetHook.sol#L314), [`phiGNow` L429](src/NetHook.sol#L429).
 - Opt-in registration through `hookData`: [`_maybeRegister` L379](src/NetHook.sol#L379).
-- The vault manages its position through `PoolManager.unlock`: [`NetVault.sol#L142`](src/NetVault.sol#L142), [`unlockCallback` L175](src/NetVault.sol#L175).
-- The accountant reads `getFeeGrowthInside` next to the hook's `lvrGrowthInside`: [`NetAccountant.sol#L177`](src/NetAccountant.sol#L177).
+- The vault manages its position through `PoolManager.unlock`: [`NetVault.sol#L142`](src/NetVault.sol#L142), [`unlockCallback` L174](src/NetVault.sol#L174).
+- The accountant reads `getFeeGrowthInside` next to the hook's `lvrGrowthInside`: [`NetAccountant.sol#L202`](src/NetAccountant.sol#L202).
 - The SDK quotes swaps with `V4Quoter` and reads prices with `StateView`: [`ts/packages/sdk/src/actions/swap.ts`](ts/packages/sdk/src/actions/swap.ts).
 
 ## Built with Unichain
@@ -114,7 +116,7 @@ Hook gas per transaction, hook frame only:
 | `beforeSwap`, later in the same block | 4,259 |
 | `beforeSwap` that closes a window (once per window per pool) | 54,963 |
 
-Runtime sizes: NetHook 14,310 B, NetVault 16,263 B, NetAccountant 13,460 B (EIP-170 limit 24,576 B).
+Runtime sizes: NetHook 14,310 B, NetVault 16,533 B, NetAccountant 13,880 B (EIP-170 limit 24,576 B).
 
 ## Run locally
 

@@ -76,8 +76,16 @@ function LP() {
           </Screen.Section>
           <Screen.Section title="Pending net">
             <Details>
-              <Row label="Curator side" value={d && amt(d.net.netC, s1)} raw={d && String(d.net.netC)} />
-              <Row label="Benchmark" value={d && amt(d.net.netF, s1)} raw={d && String(d.net.netF)} />
+              <Row
+                label="Curator side"
+                value={d && amt(d.net.netVault, s1)}
+                raw={d && String(d.net.netVault)}
+              />
+              <Row
+                label="Benchmark"
+                value={d && amt(d.net.netBenchmark, s1)}
+                raw={d && String(d.net.netBenchmark)}
+              />
             </Details>
           </Screen.Section>
           <Screen.Section title="Exit (all shares)">

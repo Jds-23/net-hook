@@ -59,12 +59,12 @@ contract NetAccountant {
         uint256 snapCost;
         uint256 phiFeeSnapX128; // Φ_G + Λ_G at the last checkpoint
         uint256 lvrGlobalSnapX128; // Λ_G at the last checkpoint
-        uint256 accFeeC;
-        uint256 accLvrC;
-        uint256 accLsecC; // L·seconds, not X64
-        uint256 accCostC;
-        uint256 accFeeF;
-        uint256 accLvrF;
+        uint256 vaultFeesAcc;
+        uint256 vaultLvrAcc;
+        uint256 vaultLsecAcc; // L·seconds, not X64
+        uint256 rebalanceCostAcc;
+        uint256 benchmarkFeesAcc;
+        uint256 benchmarkLvrAcc;
         uint256 hwmCarry; // benchmark hurdle crystallised at top-ups, subtracted from excess (`_merge`)
         uint256 x0Dep;
         uint256 y0Dep;
@@ -110,36 +110,61 @@ contract NetAccountant {
         return p.lF;
     }
 
-    /// @dev Exit prices and vault values, from the vault's flow at the exit.
-    struct Prices {
-        uint160 s; // √P̂
-        uint256 v; // vault value at s, fees just collected included
-        uint160 sLive; // live √p for an emergency exit; 0 = guarded withdraw
-        uint256 vLive; // vault value at sLive
-    }
-
-    /// @notice Vault only, after its sync and before it redeems or burns: checkpoint the LP at its `sh`
-    ///         shares, book the exit fee for redeeming `shares` of them (spec §2.5), then scale the account
-    ///         to the remaining shares or close it. A guarded withdraw (`px.sLive` = 0) charges the fee at P̂;
-    ///         an emergency exit charges the larger of the fees at P̂ and at the live price. Returns the
-    ///         charged fee (token1 value) with its excess and H.
-    function onWithdraw(address lp, uint256 shares, uint256 sh, Prices calldata px)
+    /// @notice Vault only, after its sync and before it redeems or burns: checkpoint the LP at its
+    ///         `sharesBefore` shares, book the exit fee at P̂ (√P̂ = `sqrtPriceHat`, `valueAtHat` the whole
+    ///         vault there, fees just collected included) for redeeming `shares` of them (spec §2.5), then
+    ///         scale the account to the remaining shares or close it. Returns the fee (token1 value) with its
+    ///         excess and H.
+    function onWithdraw(address lp, uint256 shares, uint256 sharesBefore, uint160 sqrtPriceHat, uint256 valueAtHat)
         external
         onlyVault
-        returns (uint256 fee, int256 excess, int256 h)
+        returns (uint256 fee, int256 excess, int256 hodlPnl)
     {
-        Lp memory p = lps[lp];
-        _checkpoint(p, _idx(), _bench(), sh);
-        Ctx memory c = _ctx();
-        (fee, excess, h) = _perfFee(p, c, shares, sh, px.v, px.s);
-        if (px.sLive != 0) {
-            (uint256 fL, int256 eL, int256 hL) = _perfFee(p, c, shares, sh, px.vLive, px.sLive);
-            if (fL > fee) (fee, excess, h) = (fL, eL, hL);
+        (Lp memory p, Ctx memory c, PnlSinceEntry memory t) = _checkpointForExit(lp, sharesBefore);
+        (fee, excess, hodlPnl) = _exitFeeAt(shares, sharesBefore, sqrtPriceHat, valueAtHat, p, c, t);
+        _closeOrShrinkAccount(lp, p, shares, sharesBefore);
+    }
+
+    /// @notice As `onWithdraw`, for an exit that skipped the drift guard: charges the larger of the fees at P̂
+    ///         and at the live price (√p = `sqrtPriceLive`, `valueAtLive` the vault there), so bypassing the
+    ///         guard never lowers the fee. Returns the charged fee with its own excess and H.
+    function onEmergencyWithdraw(
+        address lp,
+        uint256 shares,
+        uint256 sharesBefore,
+        uint160 sqrtPriceHat,
+        uint256 valueAtHat,
+        uint160 sqrtPriceLive,
+        uint256 valueAtLive
+    ) external onlyVault returns (uint256 fee, int256 excess, int256 hodlPnl) {
+        (Lp memory p, Ctx memory c, PnlSinceEntry memory t) = _checkpointForExit(lp, sharesBefore);
+        (fee, excess, hodlPnl) = _exitFeeAt(shares, sharesBefore, sqrtPriceHat, valueAtHat, p, c, t);
+        {
+            (uint256 feeLive, int256 excessLive, int256 hodlPnlLive) =
+                _exitFeeAt(shares, sharesBefore, sqrtPriceLive, valueAtLive, p, c, t);
+            if (feeLive > fee) (fee, excess, hodlPnl) = (feeLive, excessLive, hodlPnlLive);
         }
-        if (shares == sh) {
+        _closeOrShrinkAccount(lp, p, shares, sharesBefore);
+    }
+
+    /// @dev Load the LP's account and checkpoint it at `sharesBefore`; its totals are price-independent
+    ///      (meter state and P̂ from the hook), so one read serves every fee price of the exit.
+    function _checkpointForExit(address lp, uint256 sharesBefore)
+        internal
+        view
+        returns (Lp memory p, Ctx memory c, PnlSinceEntry memory t)
+    {
+        p = lps[lp];
+        _checkpoint(p, _idx(), _bench(), sharesBefore);
+        c = _ctx();
+        t = _pnlSinceEntry(p, c, sharesBefore);
+    }
+
+    function _closeOrShrinkAccount(address lp, Lp memory p, uint256 shares, uint256 sharesBefore) internal {
+        if (shares == sharesBefore) {
             delete lps[lp];
         } else {
-            _scale(p, sh - shares, sh);
+            _scale(p, sharesBefore - shares, sharesBefore);
             lps[lp] = p;
         }
     }
@@ -205,12 +230,12 @@ contract NetAccountant {
     /// @dev Crystallise the LP's accruals at `sh` shares and move its snapshots to (x, b).
     function _checkpoint(Lp memory p, Idx memory x, Bench memory b, uint256 sh) internal pure {
         unchecked {
-            p.accFeeC += FullMath.mulDiv(sh, x.fee - p.snapFee, FixedPoint128.Q128);
-            p.accLvrC += FullMath.mulDivRoundingUp(sh, x.lvr - p.snapLvr, FixedPoint128.Q128);
-            p.accLsecC += FullMath.mulDivRoundingUp(sh, x.lsec - p.snapLsec, Q64);
-            p.accCostC += FullMath.mulDivRoundingUp(sh, x.cost - p.snapCost, FixedPoint128.Q128);
-            p.accFeeF += FullMath.mulDivRoundingUp(p.lF, b.phiFee - p.phiFeeSnapX128, FixedPoint128.Q128);
-            p.accLvrF += FullMath.mulDivRoundingUp(p.lF, b.lvrGlobal - p.lvrGlobalSnapX128, FixedPoint128.Q128);
+            p.vaultFeesAcc += FullMath.mulDiv(sh, x.fee - p.snapFee, FixedPoint128.Q128);
+            p.vaultLvrAcc += FullMath.mulDivRoundingUp(sh, x.lvr - p.snapLvr, FixedPoint128.Q128);
+            p.vaultLsecAcc += FullMath.mulDivRoundingUp(sh, x.lsec - p.snapLsec, Q64);
+            p.rebalanceCostAcc += FullMath.mulDivRoundingUp(sh, x.cost - p.snapCost, FixedPoint128.Q128);
+            p.benchmarkFeesAcc += FullMath.mulDivRoundingUp(p.lF, b.phiFee - p.phiFeeSnapX128, FixedPoint128.Q128);
+            p.benchmarkLvrAcc += FullMath.mulDivRoundingUp(p.lF, b.lvrGlobal - p.lvrGlobalSnapX128, FixedPoint128.Q128);
         }
         p.snapFee = x.fee;
         p.snapLvr = x.lvr;
@@ -244,34 +269,36 @@ contract NetAccountant {
         e.inRange = c.l > 0 && c.lo <= cur && cur < c.hi;
     }
 
-    struct Totals {
-        uint256 feeC;
-        uint256 lvrC; // realised + stub, or expected (short hold)
-        uint256 costC;
-        uint256 feeF;
-        uint256 lvrF;
+    /// @dev Spec net_c = vaultFees − vaultLvr − rebalanceCost; net_f = benchmarkFees − benchmarkLvr.
+    struct PnlSinceEntry {
+        uint256 vaultFees;
+        uint256 vaultLvr; // realised + stub, or expected (short hold)
+        uint256 rebalanceCost;
+        uint256 benchmarkFees;
+        uint256 benchmarkLvr;
     }
 
-    /// @notice Totals since entry (token1) as booked if the LP (already checkpointed) exited `sh` of its
+    /// @notice P&L since entry (token1) as booked if the LP (already checkpointed) exited `sh` of its
     ///         shares now, at the meter's last touch. Same rules as the phase-2 hook's per-position
     ///         totals (spec §2.4–2.6), per LP:
     ///         the LP's part of the range is lEff = L·sh/supply.
-    function _totals(Lp memory p, Ctx memory c, uint256 sh) internal view returns (Totals memory t) {
+    function _pnlSinceEntry(Lp memory p, Ctx memory c, uint256 sh) internal view returns (PnlSinceEntry memory t) {
         Exit memory e = _exitState(p, c);
         uint256 lEff = c.supply == 0 ? 0 : FullMath.mulDiv(c.l, sh, c.supply);
-        t.feeC = p.accFeeC;
-        t.costC = p.accCostC;
-        t.feeF = p.accFeeF;
+        t.vaultFees = p.vaultFeesAcc;
+        t.rebalanceCost = p.rebalanceCostAcc;
+        t.benchmarkFees = p.benchmarkFeesAcc;
         if (e.hold < hook.minHold(e.W)) {
-            uint256 ls = p.accLsecC;
+            uint256 ls = p.vaultLsecAcc;
             if (e.inRange) ls += lEff * (e.tau + e.W / 2);
             if (ls > lEff * e.hold) ls = lEff * e.hold;
-            t.lvrC = FullMath.mulDivRoundingUp(ls, NetMath.expectedPerL(e.rate, 1, e.s), FixedPoint128.Q128);
-            t.lvrF = FullMath.mulDivRoundingUp(p.lF, NetMath.expectedPerL(e.rate, e.hold, e.s), FixedPoint128.Q128);
+            t.vaultLvr = FullMath.mulDivRoundingUp(ls, NetMath.expectedPerL(e.rate, 1, e.s), FixedPoint128.Q128);
+            t.benchmarkLvr =
+                FullMath.mulDivRoundingUp(p.lF, NetMath.expectedPerL(e.rate, e.hold, e.s), FixedPoint128.Q128);
         } else {
             uint256 stub = NetMath.stubPerL(e.lastTick, e.lastMeanQ8, e.tau, e.W, e.rate, e.s);
-            t.lvrC = p.accLvrC + (e.inRange ? FullMath.mulDivRoundingUp(lEff, stub, FixedPoint128.Q128) : 0);
-            t.lvrF = p.accLvrF + FullMath.mulDivRoundingUp(p.lF, stub, FixedPoint128.Q128);
+            t.vaultLvr = p.vaultLvrAcc + (e.inRange ? FullMath.mulDivRoundingUp(lEff, stub, FixedPoint128.Q128) : 0);
+            t.benchmarkLvr = p.benchmarkLvrAcc + FullMath.mulDivRoundingUp(p.lF, stub, FixedPoint128.Q128);
         }
     }
 
@@ -279,22 +306,22 @@ contract NetAccountant {
         return lps[lp];
     }
 
-    /// @notice Curator-side and benchmark totals for `lp` if it exited now (see `_totals`).
-    function pendingTotals(address lp) public view returns (Totals memory t) {
+    /// @notice Curator-side and benchmark totals for `lp` if it exited now (see `_pnlSinceEntry`).
+    function pendingPnlSinceEntry(address lp) public view returns (PnlSinceEntry memory t) {
         Lp memory p = lps[lp];
         if (p.entryTs == 0) return t;
         uint256 sh = vault.balanceOf(lp);
         Ctx memory c = _ctx();
         (Idx memory x,) = _idxNow(c);
         _checkpoint(p, x, _bench(), sh);
-        t = _totals(p, c, sh);
+        t = _pnlSinceEntry(p, c, sh);
     }
 
-    /// @notice net_c = fees − LVR − rebalance cost, net_f = benchmark fees − LVR (token1).
-    function pendingNet(address lp) external view returns (int256 netC, int256 netF) {
-        Totals memory t = pendingTotals(lp);
-        netC = int256(t.feeC) - int256(t.lvrC) - int256(t.costC);
-        netF = int256(t.feeF) - int256(t.lvrF);
+    /// @notice Spec net_c (vault side) and net_f (benchmark), token1.
+    function pendingNet(address lp) external view returns (int256 netVault, int256 netBenchmark) {
+        PnlSinceEntry memory t = pendingPnlSinceEntry(lp);
+        netVault = int256(t.vaultFees) - int256(t.vaultLvr) - int256(t.rebalanceCost);
+        netBenchmark = int256(t.benchmarkFees) - int256(t.benchmarkLvr);
     }
 
     /// @dev Top-up merge (#22, spec §2.5 "Top-up"), on the account at its old shares `shOld`, before the new
@@ -306,8 +333,8 @@ contract NetAccountant {
     ///        moving the snapshots to the current indices IS the share-weighted average of the entry
     ///        snapshots, snap = Σ sᵢ·snapᵢ / Σ sᵢ, without the blend's rounding. Kept cumulative.
     ///      - Benchmark side enters E' through the hurdle max(net_f, 0), which is not linear. Crystallise it:
-    ///            hwmCarry += max(accFeeF − accLvrF, 0);   accFeeF = accLvrF = 0
-    ///        Exact (no new rounding): accFeeF and accLvrF are both rounded up when booked.
+    ///            hwmCarry += max(benchmarkFeesAcc − benchmarkLvrAcc, 0);   benchmarkFeesAcc = benchmarkLvrAcc = 0
+    ///        Exact (no new rounding): benchmarkFeesAcc and benchmarkLvrAcc are both rounded up when booked.
     ///      - Inside the minimum hold the short-hold rule books the benchmark's expected LVR over the whole
     ///        hold, so the benchmark stays one segment there (plain cumulative add).
     ///      - entryTs (first deposit), principal and ℓ_f add up as before; the carry is absolute: the new lot
@@ -316,26 +343,35 @@ contract NetAccountant {
         _checkpoint(p, _idx(), _bench(), shOld);
         NetHook.Meter memory m = hook.getMeter(id);
         if (m.lastTs - uint256(p.entryTs) < hook.minHold(m.window)) return;
-        if (p.accFeeF > p.accLvrF) p.hwmCarry += p.accFeeF - p.accLvrF;
-        p.accFeeF = 0;
-        p.accLvrF = 0;
+        if (p.benchmarkFeesAcc > p.benchmarkLvrAcc) p.hwmCarry += p.benchmarkFeesAcc - p.benchmarkLvrAcc;
+        p.benchmarkFeesAcc = 0;
+        p.benchmarkLvrAcc = 0;
     }
 
     // ================================================================== exit fee (spec §2.5)
 
-    /// @dev PERF · min(φ·E', φ·H) for redeeming `shares` of the LP's `sh` (already checkpointed), with
-    ///      `vaultValue` the whole vault at √P = `s` including fees just collected. Token1, rounded down.
-    function _perfFee(Lp memory p, Ctx memory c, uint256 shares, uint256 sh, uint256 vaultValue, uint160 s)
-        internal
-        view
-        returns (uint256 fee, int256 excess, int256 h)
-    {
-        Totals memory t = _totals(p, c, sh);
-        int256 netF = int256(t.feeF) - int256(t.lvrF);
-        excess = int256(t.feeC) - int256(t.lvrC) - int256(t.costC) - (netF > 0 ? netF : int256(0)); // hurdle
-        uint256 dep = NetMath.value0(p.x0Dep, s, true) + p.y0Dep;
-        h = int256(FullMath.mulDiv(vaultValue, sh, c.supply)) - int256(dep); // P&L vs HODL, per LP
-        fee = NetMath.perfFee(excess, h, p.hwmCarry, perfBps, uint128(shares), uint128(sh), dep / H_DUST_DIV);
+    /// @dev PERF · min(φ·E', φ·H) for redeeming `shares` of the LP's `sharesBefore` (already checkpointed,
+    ///      totals `t`), with `vaultValue` the whole vault at √P = `sqrtPrice` including fees just collected.
+    ///      Token1, rounded down.
+    function _exitFeeAt(
+        uint256 shares,
+        uint256 sharesBefore,
+        uint160 sqrtPrice,
+        uint256 vaultValue,
+        Lp memory p,
+        Ctx memory c,
+        PnlSinceEntry memory t
+    ) internal view returns (uint256 fee, int256 excess, int256 hodlPnl) {
+        {
+            int256 netBenchmark = int256(t.benchmarkFees) - int256(t.benchmarkLvr);
+            excess = int256(t.vaultFees) - int256(t.vaultLvr) - int256(t.rebalanceCost)
+                - (netBenchmark > 0 ? netBenchmark : int256(0)); // hurdle
+        }
+        uint256 dep = NetMath.value0(p.x0Dep, sqrtPrice, true) + p.y0Dep;
+        hodlPnl = int256(FullMath.mulDiv(vaultValue, sharesBefore, c.supply)) - int256(dep); // P&L vs HODL, per LP
+        fee = NetMath.perfFee(
+            excess, hodlPnl, p.hwmCarry, perfBps, uint128(shares), uint128(sharesBefore), dep / H_DUST_DIV
+        );
     }
 
     /// @notice (fee, excess, H) that redeeming `shares` of `lp` would book now (token1 at P̂), before the
@@ -347,7 +383,8 @@ contract NetAccountant {
         Ctx memory c = _ctx();
         (Idx memory x, uint256 fv) = _idxNow(c);
         _checkpoint(p, x, _bench(), sh);
-        return _perfFee(p, c, shares, sh, vault.totalValue() + fv, _sHat());
+        PnlSinceEntry memory t = _pnlSinceEntry(p, c, sh);
+        return _exitFeeAt(shares, sh, _sHat(), vault.totalValue() + fv, p, c, t);
     }
 
     /// @dev Partial exit (#22, spec §2.5 "HWM carry across partial withdrawals"): keep fraction `keep`/`all`
@@ -358,12 +395,12 @@ contract NetAccountant {
     ///      account would. Rounding favours the LP: curator fees down; LVR, cost, benchmark, principal and
     ///      the carry up.
     function _scale(Lp memory p, uint256 keep, uint256 all) internal pure {
-        p.accFeeC = FullMath.mulDiv(p.accFeeC, keep, all);
-        p.accLvrC = FullMath.mulDivRoundingUp(p.accLvrC, keep, all);
-        p.accLsecC = FullMath.mulDivRoundingUp(p.accLsecC, keep, all);
-        p.accCostC = FullMath.mulDivRoundingUp(p.accCostC, keep, all);
-        p.accFeeF = FullMath.mulDivRoundingUp(p.accFeeF, keep, all);
-        p.accLvrF = FullMath.mulDivRoundingUp(p.accLvrF, keep, all);
+        p.vaultFeesAcc = FullMath.mulDiv(p.vaultFeesAcc, keep, all);
+        p.vaultLvrAcc = FullMath.mulDivRoundingUp(p.vaultLvrAcc, keep, all);
+        p.vaultLsecAcc = FullMath.mulDivRoundingUp(p.vaultLsecAcc, keep, all);
+        p.rebalanceCostAcc = FullMath.mulDivRoundingUp(p.rebalanceCostAcc, keep, all);
+        p.benchmarkFeesAcc = FullMath.mulDivRoundingUp(p.benchmarkFeesAcc, keep, all);
+        p.benchmarkLvrAcc = FullMath.mulDivRoundingUp(p.benchmarkLvrAcc, keep, all);
         p.hwmCarry = FullMath.mulDivRoundingUp(p.hwmCarry, keep, all);
         p.x0Dep = FullMath.mulDivRoundingUp(p.x0Dep, keep, all);
         p.y0Dep = FullMath.mulDivRoundingUp(p.y0Dep, keep, all);
