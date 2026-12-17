@@ -1,5 +1,7 @@
 ![Net](docs/assets/readme-header.png)
 
+[![test](https://github.com/Jds-23/net-hook/actions/workflows/test.yml/badge.svg)](https://github.com/Jds-23/net-hook/actions/workflows/test.yml)
+
 A Uniswap v4 hook that lets LP curators charge a performance fee only on fees minus LVR above a passive full-range position.
 
 Built at the Atrium Hookathon.
