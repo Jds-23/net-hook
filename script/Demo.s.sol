@@ -220,6 +220,7 @@ contract Demo is Script {
         vm.serializeString(o, "cut1", _fmt(r.cut1));
         vm.serializeString(o, "perfPct", vm.toString(uint256(s.vault.perfBps()) / 100));
         string memory json = vm.serializeString(o, "profitAfterCut", _fmtS(r.hodl - int256(r.fee)));
+        vm.createDir("broadcast/demo", true);
         vm.writeJson(json, vm.envOr("DEMO_RESULT", string("broadcast/demo/result.json")));
     }
 
@@ -282,6 +283,7 @@ contract Demo is Script {
         vm.serializeBytes32(o, "poolId", PoolId.unwrap(s.key.toId()));
         vm.serializeAddress(o, "accountant", address(s.vault.accountant()));
         string memory json = vm.serializeAddress(o, "vault", address(s.vault));
+        vm.createDir("broadcast/demo", true);
         vm.writeJson(json, _statePath());
     }
 
