@@ -37,7 +37,7 @@ contract NetMathTest is Test {
     function _stubRef(int24 lt, int40 mq8, uint256 tau, uint256 w, uint96 rate, uint160 sm) internal returns (uint256) {
         int24 t = lt < TickMath.MAX_TICK ? lt + 1 : lt;
         string[] memory cmd = new string[](10);
-        cmd[0] = "../.venv/bin/python";
+        cmd[0] = "python3";
         cmd[1] = "-I";
         cmd[2] = "script/ref/stub_ref.py";
         cmd[3] = vm.toString(int256(lt));

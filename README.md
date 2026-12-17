@@ -143,13 +143,12 @@ Runtime sizes: NetHook 15,067 B, NetVault 17,227 B, NetAccountant 13,246 B, NetV
 
 ## Run locally
 
-Needs Foundry, Python 3, Node 23.6+ and pnpm 10.
+Needs Foundry, Python 3 (stdlib only, as `python3` on PATH), Node 23.6+ and pnpm 10.
 
 ```sh
 git clone --recursive git@github.com:Jds-23/net-hook.git
 cd net-hook
-python3 -m venv ../.venv          # the ffi oracle tests call ../.venv/bin/python (stdlib only)
-forge test
+forge test                # the ffi oracle tests call python3 (stdlib only, no venv)
 ```
 
 SDK, CLI and UI:

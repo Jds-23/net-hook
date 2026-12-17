@@ -30,7 +30,7 @@ hook's views. Design: `docs/net-v2-spec.md`.
 
 ## Run
 ```
-forge test                                              # needs ../.venv/bin/python for the ffi oracle
+forge test                                              # ffi oracle needs python3 on PATH (stdlib only)
 forge test --mt test_gas_firstTouch --isolate -vvvv     # real per-tx gas of the hook frames
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org            # fork dry run
 forge script script/Deploy.s.sol --rpc-url https://sepolia.unichain.org \

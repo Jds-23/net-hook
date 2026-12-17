@@ -12,7 +12,7 @@ contract LvrMathTest is Test {
 
     function _oracle(int40 p, int40 n, uint160 sp, uint160 sn) internal returns (uint256 intRef, uint256 exactFloor) {
         string[] memory cmd = new string[](7);
-        cmd[0] = "../.venv/bin/python";
+        cmd[0] = "python3";
         cmd[1] = "-I";
         cmd[2] = "script/ref/lvr_ref.py";
         cmd[3] = vm.toString(int256(p));
